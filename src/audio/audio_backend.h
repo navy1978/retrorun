@@ -15,6 +15,9 @@ struct rr_audio_backend_api {
     void (*flush)(void* audio);
     void (*pause)(void* audio, bool paused);
     void (*cancel)(void* audio);
+    rr::AudioFeedback (*feedback)(void* audio);
+    void (*set_minimum_latency)(void* audio, unsigned ms);
+    unsigned (*minimum_chunk)(void* audio);
     void (*diagnostics_get)(void* audio, rr_audio_diagnostics_t* diagnostics);
     uint32_t (*volume_get)(void* audio, const char* control);
     void (*volume_set)(void* audio, uint32_t value, const char* control);

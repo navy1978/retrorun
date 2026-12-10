@@ -131,6 +131,15 @@ bool rr_audio_valid(rr_audio_t* audio) { return audio && go2_audio_valid(audio->
 void rr_audio_flush(rr_audio_t* audio) { if (audio) go2_audio_flush(audio->native); }
 void rr_audio_pause(rr_audio_t* audio, bool paused) { if (audio) go2_audio_pause(audio->native, paused); }
 void rr_audio_cancel(rr_audio_t* audio) { if (audio) go2_audio_cancel(audio->native); }
+rr::AudioFeedback rr_audio_feedback(rr_audio_t* audio) {
+    return go2_audio_feedback(audio ? audio->native : nullptr);
+}
+void rr_audio_set_minimum_latency(rr_audio_t* audio, unsigned ms) {
+    if (audio) go2_audio_set_minimum_latency(audio->native, ms);
+}
+unsigned rr_audio_minimum_chunk(rr_audio_t* audio) {
+    return go2_audio_minimum_chunk(audio ? audio->native : nullptr);
+}
 void rr_audio_diagnostics_get(rr_audio_t* audio, rr_audio_diagnostics_t* diagnostics) {
     if (!diagnostics)
         return;

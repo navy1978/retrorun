@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include <stdlib.h>
 #include <stdint.h>
+#include "audio_feedback.h"
 
 struct RetrorunAudioQueueSnapshot
 {
@@ -32,6 +33,9 @@ struct RetrorunAudioQueueSnapshot
 void audio_init(int freq, double fps);
 bool audio_reconfigure(int freq, double fps);
 void audio_deinit();
+bool audio_set_minimum_latency(unsigned ms);
+unsigned audio_requested_latency();
+rr::AudioFeedback audio_feedback();
 void audio_discard_pending();
 bool audio_flush();
 bool audio_pause();

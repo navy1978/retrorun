@@ -18,6 +18,15 @@ void pause(void* audio, bool paused) {
     go2_audio_pause(static_cast<go2_audio_t*>(audio), paused);
 }
 void cancel(void* audio) { go2_audio_cancel(static_cast<go2_audio_t*>(audio)); }
+rr::AudioFeedback feedback(void* audio) {
+    return go2_audio_feedback(static_cast<go2_audio_t*>(audio));
+}
+void set_minimum_latency(void* audio, unsigned ms) {
+    go2_audio_set_minimum_latency(static_cast<go2_audio_t*>(audio), ms);
+}
+unsigned minimum_chunk(void* audio) {
+    return go2_audio_minimum_chunk(static_cast<go2_audio_t*>(audio));
+}
 void diagnostics_get(void* audio, rr_audio_diagnostics_t* diagnostics) {
     if (!diagnostics)
         return;
@@ -48,6 +57,9 @@ const rr_audio_backend_api api = {
     flush,
     pause,
     cancel,
+    feedback,
+    set_minimum_latency,
+    minimum_chunk,
     diagnostics_get,
     volume_get,
     volume_set,

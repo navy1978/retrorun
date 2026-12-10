@@ -21,6 +21,7 @@ bool retrorun_audio_stable_buffer = false;
 bool forceAudioMultithread = true;
 bool input_ffwd_requested = false;
 bool audio_disabled = false;
+bool pause_requested = false;
 
 bool isRG552() { return false; }
 bool isRK3566Device() { return false; }
@@ -28,6 +29,7 @@ bool core_callbacks_enabled() { return true; }
 
 struct rr_audio {
     int frequency = 0;
+    rr::AudioPlaybackFeedback feedback;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> paused{false};
 };
@@ -118,6 +120,19 @@ void rr_audio_cancel(rr_audio_t* audio)
     audio->cancelled.store(true, std::memory_order_relaxed);
     fake::changed.notify_all();
 }
+
+rr::AudioFeedback rr_audio_feedback(rr_audio_t* audio)
+{
+    if (!audio) return {};
+    return audio->feedback.read(48000, rr::latency_frames(
+        std::max(80u, audio->feedback.minimum_ms()), 48000), 512,
+        !audio->paused.load() && !audio->cancelled.load());
+}
+void rr_audio_set_minimum_latency(rr_audio_t* audio, unsigned ms)
+{
+    if (audio) audio->feedback.set_minimum_ms(ms);
+}
+unsigned rr_audio_minimum_chunk(rr_audio_t*) { return 0; }
 
 void rr_audio_diagnostics_get(rr_audio_t*, rr_audio_diagnostics_t* diagnostics)
 {
@@ -229,8 +244,42 @@ static void test_runtime_reconfigure_and_repeated_shutdown()
     assert(fake::creates == 5);
 }
 
+
+static void test_latency_and_feedback()
+{
+    assert(!audio_feedback().active);
+    assert(!audio_set_minimum_latency(128));
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        audio_init(48000, 60);
+        assert(audio_set_minimum_latency(192));
+        assert(audio_requested_latency() == 192);
+        assert(audio_feedback().effective_ms == 192);
+        assert(!audio_set_minimum_latency(513));
+        assert(audio_requested_latency() == 192);
+        assert(audio_feedback().active);
+        audio_pause();
+        assert(!audio_feedback().active);
+        audio_resume();
+        assert(audio_feedback().active);
+        audio_disabled = true;
+        assert(!audio_feedback().active);
+        audio_disabled = false;
+        input_ffwd_requested = true;
+        assert(!audio_feedback().active);
+        input_ffwd_requested = false;
+        assert(audio_feedback().active);
+        assert(audio_reconfigure(44100, 60));
+        assert(audio_requested_latency() == 192);
+        assert(audio_feedback().effective_ms == 192);
+        assert(audio_set_minimum_latency(0));
+        assert(audio_feedback().effective_ms == 80);
+        audio_deinit();
+        assert(!audio_feedback().active);
+    }
+}
 int main()
 {
+    test_latency_and_feedback();
     test_single_sample_core();
     test_backpressure_without_loss();
     test_flush_pause_resume();

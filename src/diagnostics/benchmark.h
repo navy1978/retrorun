@@ -123,6 +123,10 @@ void benchmark_audio_callback_begin();
 void benchmark_audio_callback_end(uint64_t frames);
 
 void benchmark_video_duplicate();
+void benchmark_core_video_submission(bool has_frame);
+void benchmark_joypad_query(bool mask);
+void benchmark_audio_feedback(bool active, unsigned occupancy, bool underrun_likely,
+                              unsigned requested_ms, unsigned effective_ms);
 void benchmark_video_skipped(BenchmarkSkipReason reason);
 uint64_t benchmark_capture_generation();
 void benchmark_presentation_completed(BenchmarkPresentation kind,

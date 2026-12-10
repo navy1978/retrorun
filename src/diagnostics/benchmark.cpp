@@ -20,6 +20,11 @@ namespace {
 struct Counters {
     std::atomic<uint64_t> core_frames{0};
     std::atomic<uint64_t> video_callbacks{0};
+    std::atomic<uint64_t> core_video_frames{0}, core_video_duplicates{0};
+    std::atomic<uint64_t> joypad_buttons{0}, joypad_masks{0};
+    uint64_t audio_feedback_samples = 0, audio_occupancy_sum = 0;
+    uint64_t audio_feedback_low = 0;
+    unsigned audio_requested_ms = 0, audio_effective_ms = 0;
     std::atomic<uint64_t> duplicated_frames{0};
     std::atomic<uint64_t> skipped_fixed{0};
     std::atomic<uint64_t> skipped_adaptive{0};
@@ -87,6 +92,15 @@ void reset_counters()
 {
     state.counters.core_frames = 0;
     state.counters.video_callbacks = 0;
+    state.counters.core_video_frames = 0;
+    state.counters.core_video_duplicates = 0;
+    state.counters.joypad_buttons = 0;
+    state.counters.joypad_masks = 0;
+    state.counters.audio_feedback_samples = 0;
+    state.counters.audio_occupancy_sum = 0;
+    state.counters.audio_feedback_low = 0;
+    state.counters.audio_requested_ms = 0;
+    state.counters.audio_effective_ms = 0;
     state.counters.duplicated_frames = 0;
     state.counters.skipped_fixed = 0;
     state.counters.skipped_adaptive = 0;
@@ -353,6 +367,32 @@ void benchmark_audio_callback_end(uint64_t frames)
     state.counters.audio_frames.fetch_add(frames, std::memory_order_relaxed);
 }
 
+void benchmark_core_video_submission(bool has_frame)
+{
+    auto& count = has_frame ? state.counters.core_video_frames : state.counters.core_video_duplicates;
+    count.fetch_add(1, std::memory_order_relaxed);
+}
+
+void benchmark_joypad_query(bool mask)
+{
+    auto& count = mask ? state.counters.joypad_masks : state.counters.joypad_buttons;
+    count.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Called once per measured run on the emulation thread.
+void benchmark_audio_feedback(bool active, unsigned occupancy, bool underrun_likely,
+                              unsigned requested_ms, unsigned effective_ms)
+{
+    auto& c = state.counters;
+    c.audio_requested_ms = requested_ms;
+    c.audio_effective_ms = effective_ms;
+    if (active) {
+        ++c.audio_feedback_samples;
+        c.audio_occupancy_sum += occupancy;
+        c.audio_feedback_low += underrun_likely;
+    }
+}
+
 void benchmark_video_duplicate()
 {
     state.counters.duplicated_frames.fetch_add(1, std::memory_order_relaxed);
@@ -494,6 +534,11 @@ bool benchmark_finish_and_report()
          << ",\"confirm_input\":" << json_bool(state.metadata.confirm_input)
          << ",\"confirm_input_delay_seconds\":" << state.metadata.confirm_input_delay_seconds << "}"
          << ",\"counters\":{\"core_frames\":" << state.counters.core_frames.load()
+         << ",\"retro_run_per_second\":" << (duration > 0 ? state.counters.core_frames.load() / duration : 0)
+         << ",\"core_video_frames\":" << state.counters.core_video_frames.load()
+         << ",\"core_video_duplicates\":" << state.counters.core_video_duplicates.load()
+         << ",\"joypad_button_queries\":" << state.counters.joypad_buttons.load()
+         << ",\"joypad_mask_queries\":" << state.counters.joypad_masks.load()
          << ",\"video_callbacks\":" << state.counters.video_callbacks.load()
          << ",\"audio_callbacks\":" << state.counters.audio_callbacks.load()
          << ",\"audio_frames\":" << state.counters.audio_frames.load()
@@ -508,6 +553,12 @@ bool benchmark_finish_and_report()
          << ",\"skipped_presenter_queue\":" << queue
          << ",\"presentation_rejections\":" << state.counters.presentation_rejections.load()
          << ",\"missed_deadlines\":" << state.counters.missed_deadlines.load() << "}"
+         << ",\"audio_feedback\":{\"active_samples\":" << state.counters.audio_feedback_samples
+         << ",\"occupancy_average_pct\":" << (state.counters.audio_feedback_samples
+             ? double(state.counters.audio_occupancy_sum) / state.counters.audio_feedback_samples : 0)
+         << ",\"underrun_likely_samples\":" << state.counters.audio_feedback_low
+         << ",\"requested_latency_ms\":" << state.counters.audio_requested_ms
+         << ",\"effective_target_ms\":" << state.counters.audio_effective_ms << "}"
          << ",\"timing_ms\":{\"core_average\":" << average(core) / 1000.0
          << ",\"video_average\":" << average(video) / 1000.0
          << ",\"audio_average\":" << average(audio) / 1000.0

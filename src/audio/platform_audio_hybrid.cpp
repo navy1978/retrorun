@@ -106,6 +106,15 @@ void rr_audio_cancel(rr_audio_t* audio) {
     if (audio)
         audio->api->cancel(audio->native);
 }
+rr::AudioFeedback rr_audio_feedback(rr_audio_t* audio) {
+    return audio ? audio->api->feedback(audio->native) : rr::AudioFeedback{};
+}
+void rr_audio_set_minimum_latency(rr_audio_t* audio, unsigned ms) {
+    if (audio) audio->api->set_minimum_latency(audio->native, ms);
+}
+unsigned rr_audio_minimum_chunk(rr_audio_t* audio) {
+    return audio ? audio->api->minimum_chunk(audio->native) : 0;
+}
 void rr_audio_diagnostics_get(rr_audio_t* audio,
                               rr_audio_diagnostics_t* diagnostics) {
     if (!diagnostics)

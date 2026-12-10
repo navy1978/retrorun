@@ -56,6 +56,7 @@ void runloop_perf_log(void);
 
 // Core lifecycle
 void core_load(const char *sofile);
+void core_run_frame();
 void core_load_game(const char *filename);
 void *core_unload(void *);
 void core_deinit();

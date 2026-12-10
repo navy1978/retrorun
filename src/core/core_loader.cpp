@@ -5,6 +5,8 @@ Copyright (C) 2021-present  navy1978
 */
 
 #include "core_loader.h"
+#include "core_audio_environment.h"
+#include "benchmark.h"
 #include "vfs.h"
 #include "runtime_exit.h"
 #include <sys/stat.h>
@@ -58,6 +60,7 @@ retro_hw_context_reset_t retro_context_destroy;
 static struct retro_perf_counter *perf_counters[MAX_COUNTERS];
 static int perf_counter_count = 0;
 static rr::ArchiveContent game_archive;
+static std::string vfsCoreLibraryName;
 void core_discard_prepared_content() noexcept {game_archive.reset();}
 
 typedef std::map<std::string, std::string> varmap_t;
@@ -234,6 +237,32 @@ static bool clear_retroarch_thread_waits(unsigned command, void*) {
     return command==0 || command==1;
 }
 
+namespace {
+thread_local CoreAudioEnvironment core_audio_environment;
+
+void core_video_from_libretro(const void* data, unsigned width, unsigned height, size_t pitch)
+{
+    if (core_callbacks_enabled() && benchmark_collecting())
+        benchmark_core_video_submission(data != nullptr && width != 0 && height != 0);
+    core_video_refresh(data, width, height, pitch);
+}
+}
+
+void core_run_frame()
+{
+    const bool measure = benchmark_collecting();
+    if (measure || core_audio_environment.has_callback()) {
+        const auto status = audio_feedback();
+        if (measure)
+            benchmark_audio_feedback(status.active, status.occupancy, status.underrun_likely,
+                                     audio_requested_latency(), status.effective_ms);
+        core_audio_environment.report(status.active, status.occupancy, status.underrun_likely);
+    }
+    if (measure) benchmark_core_begin();
+    core_audio_environment.run([] { g_retro.retro_run(); });
+    if (measure) benchmark_core_end();
+}
+
 // --- Environment callback ---
 
 bool core_environment(unsigned cmd, void *data)
@@ -285,7 +314,8 @@ bool core_environment(unsigned cmd, void *data)
     }
 
     case RETRO_ENVIRONMENT_GET_VFS_INTERFACE:
-        return rr::vfs::provide(static_cast<retro_vfs_interface_info*>(data));
+        return rr::vfs::provideForCore(vfsCoreLibraryName.c_str(),
+            static_cast<retro_vfs_interface_info*>(data));
 
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
     {
@@ -293,6 +323,17 @@ bool core_environment(unsigned cmd, void *data)
         cb->log = Logger::core_log;
         break;
     }
+
+    case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK:
+        return core_audio_environment.set_status(
+            static_cast<const retro_audio_buffer_status_callback*>(data));
+
+    case RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY:
+        return data && core_audio_environment.accepts_latency() &&
+            audio_set_minimum_latency(*static_cast<const unsigned*>(data));
+
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+        return core_audio_environment.enabled();
 
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
         bval = (bool *)data;
@@ -679,6 +720,7 @@ void core_load(const char *sofile)
     void (*set_audio_sample)(retro_audio_sample_t) = NULL;
     void (*set_audio_sample_batch)(retro_audio_sample_batch_t) = NULL;
 
+    vfsCoreLibraryName.clear();
     memset(&g_retro, 0, sizeof(g_retro));
     g_retro.handle = dlopen(sofile, RTLD_LAZY);
 
@@ -717,8 +759,14 @@ void core_load(const char *sofile)
     load_optional_retro_sym(g_retro.flycast_retrorun_core_variant_v1,
                             "flycast_retrorun_core_variant_v1");
 
+    retro_system_info compatibilityInfo{};
+    g_retro.retro_get_system_info(&compatibilityInfo);
+    vfsCoreLibraryName = compatibilityInfo.library_name ? compatibilityInfo.library_name : "";
+    const char* audio_feedback_opt_in = std::getenv("RETRORUN_CORE_AUDIO_FEEDBACK");
+    core_audio_environment.open(audio_feedback_opt_in &&
+                                std::strcmp(audio_feedback_opt_in, "1") == 0);
     set_environment(core_environment);
-    set_video_refresh(core_video_refresh);
+    set_video_refresh(core_video_from_libretro);
     set_input_poll(core_input_poll);
     set_input_state(core_input_state);
     set_audio_sample(core_audio_sample);
@@ -894,6 +942,8 @@ void core_deinit()
 
 void core_unload_game()
 {
+    core_audio_environment.open(false);
+    audio_set_minimum_latency(0);
     if (g_retro.game_loaded && g_retro.retro_unload_game)
     {
         // The legacy Flycast 2021 core shipped by ArkOS/dArkOS crashes inside
@@ -917,6 +967,7 @@ void core_unload_game()
 
 void core_close()
 {
+    core_audio_environment.open(false);
     if (g_retro.handle)
     {
         dlclose(g_retro.handle);
@@ -930,6 +981,7 @@ void core_close()
 
 void core_disable_callbacks()
 {
+    core_audio_environment.open(false);
     g_retro.callbacks_enabled = false;
 }
 

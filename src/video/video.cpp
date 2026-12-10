@@ -1312,11 +1312,7 @@ void core_video_refresh(const void *data, unsigned width, unsigned height, size_
     // The scanout already retains that frame, so presenting it again only
     // burns CPU/GPU time and can starve emulation and audio.
     if (isOpenGL && data != RETRO_HW_FRAME_BUFFER_VALID && !forcePresentation)
-    {
-        if (measureBenchmark)
-            benchmark_video_skipped(BenchmarkSkipReason::Adaptive);
         return;
-    }
 
     if (fixedFrameSkip <= 0 || forcePresentation)
     {

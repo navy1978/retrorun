@@ -89,6 +89,7 @@ struct AudioEngine {
 };
 
 AudioEngine engine;
+std::atomic<unsigned> requestedLatencyMs{0};
 std::atomic<uint64_t> fastForwardAudioDroppedFrames{0};
 int previousVolume = -1;
 std::string soundCardName;
@@ -302,7 +303,7 @@ void record_depth_locked()
                static_cast<uint64_t>(engine.queued_frames + engine.in_flight_frames));
 }
 
-void submit_chunk(const short* samples, size_t frames)
+void submit_chunk(const short* samples, size_t frames, size_t minimum_chunk)
 {
     if (!engine.backend || frames == 0) return;
 
@@ -316,20 +317,23 @@ void submit_chunk(const short* samples, size_t frames)
         return;
     }
 
+    // A requested GO2 prefill needs enough samples to fit in the fixed
+    // OpenAL slot count. Admit one larger chunk when the worker queue drains.
+    const size_t queue_limit = std::max(engine.capacity_frames, minimum_chunk);
     size_t offset = 0;
     while (offset < frames) {
-        const size_t part = std::min(engine.capacity_frames, frames - offset);
+        const size_t part = std::min(queue_limit, frames - offset);
         AudioCommand command;
         command.type = AudioCommandType::Data;
         command.frames = part;
         command.samples.assign(samples + offset * CHANNELS,
                                samples + (offset + part) * CHANNELS);
         std::unique_lock<std::mutex> lock(engine.mutex);
-        if (engine.queued_frames + engine.in_flight_frames + part > engine.capacity_frames)
+        if (engine.queued_frames + engine.in_flight_frames + part > queue_limit)
             engine.backpressure_events.fetch_add(1, std::memory_order_relaxed);
-        engine.space.wait(lock, [part] {
+        engine.space.wait(lock, [part, queue_limit] {
             return engine.state == AudioEngineState::Stopping ||
-                   engine.queued_frames + engine.in_flight_frames + part <= engine.capacity_frames;
+                   engine.queued_frames + engine.in_flight_frames + part <= queue_limit;
         });
         if (engine.state == AudioEngineState::Stopping) {
             engine.frames_dropped.fetch_add(frames - offset, std::memory_order_relaxed);
@@ -346,9 +350,11 @@ void submit_chunk(const short* samples, size_t frames)
 
 void flush_staging_chunks()
 {
-    const size_t target = std::max<size_t>(1, engine.target_frames);
+    const size_t minimum = requestedLatencyMs.load(std::memory_order_relaxed)
+        ? rr_audio_minimum_chunk(engine.backend) : 0;
+    const size_t target = std::max({size_t{1}, engine.target_frames, minimum});
     while (engine.staging.size() / CHANNELS >= target) {
-        submit_chunk(engine.staging.data(), target);
+        submit_chunk(engine.staging.data(), target, minimum);
         engine.staging.erase(engine.staging.begin(),
                              engine.staging.begin() + target * CHANNELS);
     }
@@ -407,11 +413,39 @@ RetrorunAudioQueueSnapshot audio_queue_snapshot()
     return audio_queue_snapshot_internal();
 }
 
+bool audio_set_minimum_latency(unsigned ms)
+{
+    if (ms > rr::maximum_audio_latency_ms)
+        return false;
+    if (!engine.backend && ms != 0)
+        return false;
+    rr_audio_set_minimum_latency(engine.backend, ms);
+    requestedLatencyMs.store(ms, std::memory_order_relaxed);
+    return true;
+}
+
+unsigned audio_requested_latency()
+{
+    return requestedLatencyMs.load(std::memory_order_relaxed);
+}
+
+rr::AudioFeedback audio_feedback()
+{
+    auto feedback = rr_audio_feedback(engine.backend);
+    if (audio_disabled || input_ffwd_requested || pause_requested) {
+        feedback.active = false;
+        feedback.occupancy = 0;
+        feedback.underrun_likely = false;
+    }
+    return feedback;
+}
+
 void audio_init(int frequency, double fps)
 {
     engine.backend = rr_audio_create(frequency);
     if (!engine.backend || !rr_audio_valid(engine.backend))
         throw std::runtime_error("audio backend initialization failed");
+    rr_audio_set_minimum_latency(engine.backend, audio_requested_latency());
     engine.frequency = frequency;
     engine.target_frames = static_cast<size_t>(std::max(1.0, frequency / std::max(1.0, fps)));
     if (retrorun_audio_buffer < 1)

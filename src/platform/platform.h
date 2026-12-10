@@ -105,7 +105,11 @@ void rr_input_brightness_write(int value);
 bool rr_input_set_rumble(uint16_t low_frequency, uint16_t high_frequency,
                          uint32_t duration_ms);
 
+#include "../audio/audio_feedback.h"
 rr_audio_t* rr_audio_create(int frequency);
+rr::AudioFeedback rr_audio_feedback(rr_audio_t* audio);
+void rr_audio_set_minimum_latency(rr_audio_t* audio, unsigned ms);
+unsigned rr_audio_minimum_chunk(rr_audio_t* audio);
 void rr_audio_destroy(rr_audio_t* audio);
 bool rr_audio_submit(rr_audio_t* audio, const short* data, int frames);
 void rr_audio_release_thread(rr_audio_t* audio);

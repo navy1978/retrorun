@@ -1499,9 +1499,9 @@ static int16_t core_input_state_live(unsigned port, unsigned device, unsigned in
         if (device == RETRO_DEVICE_JOYPAD)
         {
 
+            const auto button = [&](unsigned id) -> int16_t {
             switch (id)
             {
-                
             case RETRO_DEVICE_ID_JOYPAD_SELECT:
                 return rr_input_state_button_get(gamepadState, selectButton);
                 break;
@@ -1564,9 +1564,9 @@ static int16_t core_input_state_live(unsigned port, unsigned device, unsigned in
                 return 0;
                 break;
             }
+            };
+            return id == RETRO_DEVICE_ID_JOYPAD_MASK ? rr::joypad_mask(button) : button(id);
         }
-
-
 
         else if (device == RETRO_DEVICE_ANALOG
         && (index == RETRO_DEVICE_INDEX_ANALOG_LEFT ||
@@ -1677,15 +1677,16 @@ void publish_async_input() {
         int16_t axes[2][2]{};
         for(unsigned stick=0;stick<2;++stick) for(unsigned axis=0;axis<2;++axis)
             axes[stick][axis]=core_input_state_live(port,RETRO_DEVICE_ANALOG,stick,axis);
-        uint16_t joy=0;
-        for(unsigned id=0;id<16;++id)
-            if(core_input_state_live(port,RETRO_DEVICE_JOYPAD,0,id)) joy|=uint16_t(1u<<id);
-        asyncInput.publish(port,joy,axes[0][0],axes[0][1],axes[1][0],axes[1][1]);
+        const auto joy = core_input_state_live(port, RETRO_DEVICE_JOYPAD, 0,
+                                               RETRO_DEVICE_ID_JOYPAD_MASK);
+        asyncInput.publish(port,static_cast<uint16_t>(joy),axes[0][0],axes[0][1],axes[1][0],axes[1][1]);
     }
 }
 }
 int16_t core_input_state(unsigned port,unsigned device,unsigned index,unsigned id) {
     rr_input_trace::hit(rr_input_trace::State);
+    if (device == RETRO_DEVICE_JOYPAD && benchmark_collecting())
+        benchmark_joypad_query(id == RETRO_DEVICE_ID_JOYPAD_MASK);
     int16_t result=0;
     if(!earlyThreadedInput) result=core_input_state_live(port,device,index,id);
     else if(device==RETRO_DEVICE_JOYPAD && index==0) result=asyncInput.joy(port,id);

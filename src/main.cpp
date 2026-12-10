@@ -949,7 +949,7 @@ int retrorun_main(int argc, char *argv[])
             {
                 sleep(1);
                 rr_input_trace::hit(rr_input_trace::RunEnter);
-                g_retro.retro_run();
+                core_run_frame();
                 rr_input_trace::hit(rr_input_trace::RunExit);
             }
             if(resumeSlot>0 && resumeSlot<=3)currentSlot=resumeSlot;
@@ -1522,8 +1522,6 @@ int retrorun_main(int argc, char *argv[])
                 redrawInfo = true;
             const auto coreStarted = profileFastForwardFrame
                 ? steady_clock::now() : steady_clock::time_point{};
-            if (measureBenchmarkFrame)
-                benchmark_core_begin();
             if (reportFlycastAudioQueuePressure)
             {
                 const auto queue = audio_queue_snapshot();
@@ -1532,12 +1530,10 @@ int retrorun_main(int argc, char *argv[])
             }
             core_input_begin_frame();
             rr_input_trace::hit(rr_input_trace::RunEnter);
-            g_retro.retro_run();
+            core_run_frame();
             rr_input_trace::hit(rr_input_trace::RunExit);
             // Core error screens may skip their input callback entirely.
             core_input_poll_fallback();
-            if (measureBenchmarkFrame)
-                benchmark_core_end();
             PumpLoadStateAsync();
 
             struct retro_system_av_info pendingInfo = {};

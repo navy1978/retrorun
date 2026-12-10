@@ -3,6 +3,18 @@
 #include <atomic>
 #include <cstdint>
 namespace rr {
+template <typename Button>
+int16_t joypad_mask(Button button)
+{
+    uint16_t bits = 0;
+    for (unsigned id = 0; id < 16; ++id)
+        if (button(id))
+            bits |= static_cast<uint16_t>(1u << id);
+    // libretro uses int16_t even when the most significant button is set.
+    return static_cast<int16_t>(static_cast<int>(bits & 0x7fff) -
+                                static_cast<int>(bits & 0x8000));
+}
+
 // Main-thread producer; asynchronous core readers. Each atomic contains an
 // independently coherent joypad or stick value. Readers may cross a frame
 // boundary, but never touch frontend state, settings, SDL or menu objects.

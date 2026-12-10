@@ -79,6 +79,9 @@ static WsolaProfileDefaults wsola_profile_defaults(
 
 typedef struct go2_audio
 {
+    rr::AudioPlaybackFeedback feedback;
+    unsigned applied_minimum_ms = 0;
+    std::atomic<unsigned> observed_playback_rate{0};
     ALsizei frequency;
     ALCdevice *device;
     ALCcontext *context;
@@ -502,6 +505,38 @@ void go2_audio_destroy(go2_audio_t *audio)
 
 std::mutex myMutex;
 
+static uint64_t playback_target(const go2_audio_t* audio, unsigned minimum_ms)
+{
+    return std::max(audio->playback_target_frames,
+                    rr::latency_frames(minimum_ms, audio->frequency));
+}
+
+rr::AudioFeedback go2_audio_feedback(go2_audio_t* audio)
+{
+    if (!audio) return {};
+    return audio->feedback.read(audio->frequency,
+        playback_target(audio, audio->feedback.minimum_ms()),
+        rr::latency_frames(17, audio->frequency),
+        !audio->paused.load() && !audio->cancelled.load(),
+        audio->observed_playback_rate.load(std::memory_order_relaxed));
+}
+
+void go2_audio_set_minimum_latency(go2_audio_t* audio, unsigned ms)
+{
+    if (audio) audio->feedback.set_minimum_ms(ms);
+}
+
+unsigned go2_audio_minimum_chunk(go2_audio_t* audio)
+{
+    if (!audio) return 0;
+    const auto minimum = rr::latency_frames(audio->feedback.minimum_ms(), audio->frequency);
+    if (minimum <= audio->playback_target_frames)
+        return 0;
+    // Leave one AL buffer available for a partially played pre-existing chunk.
+    const unsigned slots = audio->buffer_count - 1;
+    return static_cast<unsigned>((minimum + slots - 1) / slots);
+}
+
 inline bool playAudio(go2_audio_t *audio, const short *data, int frames)
 {
 
@@ -519,6 +554,11 @@ inline bool playAudio(go2_audio_t *audio, const short *data, int frames)
 
     ALint state = AL_INITIAL;
     alGetSourcei(audio->source, AL_SOURCE_STATE, &state);
+    const unsigned minimum_ms = audio->feedback.minimum_ms();
+    const auto target = playback_target(audio, minimum_ms);
+    const bool raise_target = minimum_ms > audio->applied_minimum_ms &&
+        target > playback_target(audio, audio->applied_minimum_ms);
+    audio->applied_minimum_ms = minimum_ms;
     bool recovering_now = false;
     if (audio->submitted_once && state != AL_PLAYING &&
         !audio->paused.load(std::memory_order_relaxed) &&
@@ -556,6 +596,10 @@ inline bool playAudio(go2_audio_t *audio, const short *data, int frames)
         reclaim_processed_buffers(audio);
     const uint64_t queued_frames = queued_audio_frames(audio, 0);
     record_queue_depth(audio, queued_frames);
+    if (raise_target && state == AL_PLAYING && queued_frames < target) {
+        alSourcePause(audio->source);
+        audio->prebuffering = true;
+    }
 
     const ALuint openALBufferID = audio->free_buffers.front();
     audio->free_buffers.pop_front();
@@ -648,7 +692,7 @@ inline bool playAudio(go2_audio_t *audio, const short *data, int frames)
         const float fill =
             static_cast<float>(queued_after) /
             static_cast<float>(std::max<uint64_t>(
-                1, audio->playback_target_frames));
+                1, target));
         const float desired_pitch = std::max(
             0.74f, std::min(1.0f,
                 audio->playback_base_pitch + (fill - 1.0f) * 0.18f));
@@ -665,11 +709,27 @@ inline bool playAudio(go2_audio_t *audio, const short *data, int frames)
     alGetSourcei(audio->source, AL_SOURCE_STATE, &state);
     if (state != AL_PLAYING &&
         !audio->paused.load(std::memory_order_relaxed) &&
-        go2_audio_policy::prebufferReady(queued_after, audio->playback_target_frames,
+        go2_audio_policy::prebufferReady(queued_after, target,
             audio->queue_order.size(), audio->free_buffers.empty()))
     {
         alSourcePlay(audio->source);
         audio->prebuffering = false;
+    }
+    if (audio->feedback.observed()) {
+        ALint processed = 0;
+        ALint offset = 0;
+        alGetSourcei(audio->source, AL_BUFFERS_PROCESSED, &processed);
+        alGetSourcei(audio->source, AL_SAMPLE_OFFSET, &offset);
+        const auto remaining = queued_audio_frames(audio, processed);
+        // OpenAL's offset is relative to the queued stream. Exclude both
+        // completed buffers and the consumed prefix of the current one.
+        const auto completed = queued_after - std::min(queued_after, remaining);
+        const auto consumed = std::max<uint64_t>(completed, std::max(0, offset));
+        audio->observed_playback_rate.store(
+            static_cast<unsigned>(audio->frequency * audio->playback_pitch),
+            std::memory_order_relaxed);
+        audio->feedback.publish(queued_after - std::min(queued_after, consumed),
+                                !audio->prebuffering && !audio->paused.load());
     }
     return alGetError() == AL_NO_ERROR;
 }
@@ -714,6 +774,8 @@ void go2_audio_flush(go2_audio_t *audio)
         audio->buffer_frames[i] = 0;
         audio->free_buffers.push_back(audio->buffers[i]);
     }
+    audio->feedback.reset();
+    audio->applied_minimum_ms = 0;
     audio->submitted_once = false;
     audio->prebuffering = true;
 }

@@ -2,6 +2,18 @@
 #include <cassert>
 #include <thread>
 int main() {
+ for (unsigned bits : {0u, 1u, 0x8000u, 0xa53cu, 0xffffu}) {
+   const auto mask = rr::joypad_mask([&](unsigned id) { return (bits >> id) & 1u; });
+   assert(static_cast<uint16_t>(mask) == bits);
+   for (unsigned port = 0; port < 4; ++port) {
+     rr::AsyncInputSnapshot snapshot;
+     snapshot.publish(port, static_cast<uint16_t>(mask), 0, 0, 0, 0);
+     assert(static_cast<uint16_t>(snapshot.joy(port, 256)) == bits);
+     for (unsigned id = 0; id < 16; ++id)
+       assert(unsigned(snapshot.joy(port, id)) == ((bits >> id) & 1u));
+   }
+ }
+
     rr::AsyncInputSnapshot state;
     assert(!state.joy(0,0)); assert(!state.analog(0,0,0));
     state.publish(0,0x8009,-32768,32767,123,-456);

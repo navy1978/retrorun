@@ -54,6 +54,9 @@ static void run_counter_snapshot(const char* path, unsigned presentations,
     while (!benchmark_deadline_reached()) {
         benchmark_frame_begin();
         benchmark_core_begin();
+        benchmark_core_video_submission(frame % 2 == 0);
+        benchmark_joypad_query(frame % 2 == 0);
+        benchmark_audio_feedback(true, 23, true, 96, 128);
         benchmark_video_callback_begin();
         benchmark_video_callback_end();
         benchmark_audio_callback_begin();
@@ -137,6 +140,13 @@ int main()
     const std::string fixed_json = read_file(fixed);
     assert(fixed_json.find("\"core_frames\":12") != std::string::npos);
     assert(fixed_json.find("\"requested_core_frames\":12") != std::string::npos);
+
+    assert(fixed_json.find("\"core_video_frames\":6") != std::string::npos);
+    assert(fixed_json.find("\"core_video_duplicates\":6") != std::string::npos);
+    assert(fixed_json.find("\"joypad_button_queries\":6") != std::string::npos);
+    assert(fixed_json.find("\"joypad_mask_queries\":6") != std::string::npos);
+    assert(fixed_json.find("\"requested_latency_ms\":96") != std::string::npos);
+    assert(fixed_json.find("\"effective_target_ms\":128") != std::string::npos);
 
     std::remove(first);
     std::remove(second);

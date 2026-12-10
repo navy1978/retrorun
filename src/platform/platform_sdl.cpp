@@ -34,11 +34,15 @@ struct rr_input_state {
     rr_thumb_t sticks[2];
 };
 struct rr_audio {
+    rr::AudioPlaybackFeedback feedback;
+    unsigned applied_minimum_ms = 0;
+    bool latency_prefill = false;
     SDL_AudioDeviceID device;
     std::atomic<int> volume;
     int frequency;
     int period_frames;
     bool started;
+    bool submitted_once = false;
     std::atomic<bool> cancelled;
     std::atomic<bool> paused;
     std::atomic<uint64_t> underruns;
@@ -612,14 +616,35 @@ bool rr_audio_submit(rr_audio_t* audio, const short* data, int frames) {
 
     // Preserve RetroRun's original SDL audio clock by default.
     const Uint32 bytes_per_ms = static_cast<Uint32>(audio->frequency * 2 * sizeof(short) / 1000);
-    const Uint32 target_queue = bytes_per_ms *
-        (retrorun_audio_stable_buffer ? 140 : 80);
+    const unsigned baseline_ms = retrorun_audio_stable_buffer ? 140 : 80;
+    const unsigned minimum_ms = audio->feedback.minimum_ms();
+    const uint64_t default_prefill = (retrorun_audio_stable_buffer ? rr::latency_frames(40, audio->frequency) : 0);
+    const uint64_t minimum_frames = rr::latency_frames(minimum_ms, audio->frequency);
+    if (audio->latency_prefill && minimum_ms < audio->applied_minimum_ms) {
+        audio->latency_prefill = false;
+        if (!audio->paused.load()) {
+            audio->started = true;
+            SDL_PauseAudioDevice(audio->device, 0);
+        }
+    }
+    const Uint32 target_queue = std::max(bytes_per_ms * baseline_ms,
+        static_cast<Uint32>(rr::latency_frames(minimum_ms, audio->frequency) * 4));
     Uint32 queued = SDL_GetQueuedAudioSize(audio->device);
     const uint64_t queued_frames = queued / (2 * sizeof(short));
+    if (minimum_ms > audio->applied_minimum_ms && minimum_frames > default_prefill &&
+        queued < minimum_frames * 4 && !audio->paused.load()) {
+        SDL_PauseAudioDevice(audio->device, 1);
+        audio->latency_prefill = true;
+    }
+    audio->applied_minimum_ms = minimum_ms;
     uint64_t current_max = audio->max_queue_depth.load(std::memory_order_relaxed);
     while (current_max < queued_frames &&
            !audio->max_queue_depth.compare_exchange_weak(current_max, queued_frames,
                                                          std::memory_order_relaxed)) {}
+    if (!retrorun_audio_stable_buffer && audio->feedback.observed() &&
+        audio->submitted_once && audio->started && !audio->latency_prefill &&
+        queued == 0 && !audio->paused.load())
+        audio->underruns.fetch_add(1, std::memory_order_relaxed);
     if (retrorun_audio_stable_buffer && (!audio->started || queued == 0)) {
         // Prebuffer roughly 40 ms on startup, one period after a later
         // underrun. Silence avoids joining non-contiguous waveforms with a
@@ -636,7 +661,7 @@ bool rr_audio_submit(rr_audio_t* audio, const short* data, int frames) {
         queued = SDL_GetQueuedAudioSize(audio->device);
     }
     bool pressure_counted = false;
-    while (queued > target_queue && !audio->cancelled.load(std::memory_order_relaxed)) {
+    while (!audio->latency_prefill && queued > target_queue && !audio->cancelled.load(std::memory_order_relaxed)) {
         if (!pressure_counted) {
             audio->overruns.fetch_add(1, std::memory_order_relaxed);
             pressure_counted = true;
@@ -658,13 +683,49 @@ bool rr_audio_submit(rr_audio_t* audio, const short* data, int frames) {
     }
     if (retrorun_audio_stable_buffer && !audio->started) {
         audio->started = true;
-        SDL_PauseAudioDevice(audio->device, 0);
+        if (!audio->latency_prefill)
+            SDL_PauseAudioDevice(audio->device, 0);
+    }
+    audio->submitted_once = true;
+    if (audio->latency_prefill || audio->feedback.observed()) {
+        const auto queued_after = SDL_GetQueuedAudioSize(audio->device) / (2 * sizeof(short));
+        if (audio->latency_prefill && (minimum_frames <= default_prefill || queued_after >= minimum_frames)) {
+            audio->latency_prefill = false;
+            if (!audio->paused.load())
+                SDL_PauseAudioDevice(audio->device, 0);
+        }
+        audio->feedback.publish(queued_after, audio->started &&
+            !audio->latency_prefill && !audio->paused.load());
     }
     return true;
 }
+rr::AudioFeedback rr_audio_feedback(rr_audio_t* audio) {
+    if (!audio) return {};
+    return audio->feedback.read(audio->frequency,
+        rr::latency_frames(std::max(retrorun_audio_stable_buffer ? 140u : 80u,
+            audio->feedback.minimum_ms()), audio->frequency),
+        audio->period_frames, !audio->paused.load() && !audio->cancelled.load(), 0,
+        std::max<uint64_t>((retrorun_audio_stable_buffer ? rr::latency_frames(40, audio->frequency) : 0),
+            rr::latency_frames(audio->feedback.minimum_ms(), audio->frequency)));
+}
+void rr_audio_set_minimum_latency(rr_audio_t* audio, unsigned ms) {
+    if (audio) audio->feedback.set_minimum_ms(ms);
+}
+unsigned rr_audio_minimum_chunk(rr_audio_t*) { return 0; }
 bool rr_audio_valid(rr_audio_t* audio) { return audio && audio->device != 0; }
-void rr_audio_flush(rr_audio_t* audio) { if (audio && audio->device) { SDL_ClearQueuedAudio(audio->device); audio->started = !retrorun_audio_stable_buffer; } }
-void rr_audio_pause(rr_audio_t* audio, bool paused) { if (audio && audio->device) { audio->paused.store(paused); SDL_PauseAudioDevice(audio->device, paused ? 1 : 0); } }
+void rr_audio_flush(rr_audio_t* audio) {
+    if (!audio || !audio->device) return;
+    SDL_ClearQueuedAudio(audio->device);
+    audio->feedback.reset();
+    audio->submitted_once = false;
+    const bool was_prefilling = audio->latency_prefill;
+    audio->applied_minimum_ms = 0;
+    audio->latency_prefill = false;
+    audio->started = !retrorun_audio_stable_buffer;
+    if (was_prefilling && !audio->paused.load())
+        SDL_PauseAudioDevice(audio->device, audio->started ? 0 : 1);
+}
+void rr_audio_pause(rr_audio_t* audio, bool paused) { if (audio && audio->device) { audio->paused.store(paused); SDL_PauseAudioDevice(audio->device, (paused || audio->latency_prefill) ? 1 : 0); } }
 void rr_audio_cancel(rr_audio_t* audio) { if (audio) audio->cancelled.store(true); }
 void rr_audio_diagnostics_get(rr_audio_t* audio, rr_audio_diagnostics_t* diagnostics) {
     if (!diagnostics) return;

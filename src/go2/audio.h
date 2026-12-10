@@ -21,9 +21,13 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include <stdint.h>
+#include "../audio/audio_feedback.h"
 
 
 typedef struct go2_audio go2_audio_t;
+rr::AudioFeedback go2_audio_feedback(go2_audio_t* audio);
+void go2_audio_set_minimum_latency(go2_audio_t* audio, unsigned ms);
+unsigned go2_audio_minimum_chunk(go2_audio_t* audio);
 
 typedef enum 
 {
