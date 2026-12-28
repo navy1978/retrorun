@@ -50,10 +50,40 @@ int main(){
     assert(captureSurfacePng(&display,&source,0,0,640,480,"fixture",320,240,RR_ROTATION_DEGREES_0));assert(saved.width==320 && saved.height==240 && allocations==0);
     source={240,480,std::vector<unsigned char>(240*480*3)};
     assert(captureSurfacePng(&display,&source,0,0,240,480,"fixture",320,240,RR_ROTATION_DEGREES_0));assert(saved.width==120 && saved.height==240);
+    // PSX interlaced/non-square-pixel modes must keep their display aspect,
+    // not the raw raster ratio, in both full screenshots and state previews.
+    source={368,480,std::vector<unsigned char>(368*480*3,120)};
+    assert(captureSurfacePng(&display,&source,0,0,368,480,"fixture",0,0,RR_ROTATION_DEGREES_0,4.f/3.f));assert(saved.width==640 && saved.height==480);
+    assert(captureSurfacePng(&display,&source,0,0,368,480,"fixture",320,240,RR_ROTATION_DEGREES_0,4.f/3.f));assert(saved.width==320 && saved.height==240);
+    assert(captureSurfacePng(&display,&source,0,0,368,480,"fixture",0,0,RR_ROTATION_DEGREES_0,3.f/2.f));assert(saved.width==720 && saved.height==480);
+    assert(captureSurfacePng(&display,&source,0,0,368,480,"fixture",320,240,RR_ROTATION_DEGREES_270,4.f/3.f));assert(saved.width==180 && saved.height==240);
+    source={640,240,std::vector<unsigned char>(640*240*3,120)};
+    assert(captureSurfacePng(&display,&source,0,0,640,240,"fixture",0,0,RR_ROTATION_DEGREES_0,4.f/3.f));assert(saved.width==640 && saved.height==480);
+    assert(captureSurfacePng(&display,&source,0,0,640,240,"fixture",320,240,RR_ROTATION_DEGREES_0,4.f/3.f));assert(saved.width==320 && saved.height==240);
+    source={240,320,std::vector<unsigned char>(240*320*3,120)};
+    assert(captureSurfacePng(&display,&source,0,0,240,320,"fixture",320,240,RR_ROTATION_DEGREES_270,3.f/4.f));assert(saved.width==320 && saved.height==240);
     source={2,3,std::vector<unsigned char>(18)};for(int i=0;i<6;++i)source.bytes[i*3]=static_cast<unsigned char>(i+1);
     assert(captureSurfacePng(&display,&source,0,0,2,3,"fixture",320,240,RR_ROTATION_DEGREES_90));assert(saved.width==3 && saved.height==2 && saved.bytes[0]==5 && saved.bytes[6]==1);
     assert(captureSurfacePng(&display,&source,0,0,2,3,"fixture",320,240,RR_ROTATION_DEGREES_270));assert(saved.bytes[0]==2 && saved.bytes[6]==6);
     assert(captureSurfacePng(&display,&source,0,1,2,2,"fixture",320,240,RR_ROTATION_DEGREES_0));assert(saved.bytes[0]==3);
+    // The same logical frame must produce the same PNG on P/M's rotated
+    // panel and MP/native or SDL panels. Exercise actual RGB conversion,
+    // thumbnail geometry and pixel ordering for every logical quarter-turn.
+    for(const auto logical:{RR_ROTATION_DEGREES_0,RR_ROTATION_DEGREES_90,RR_ROTATION_DEGREES_180,RR_ROTATION_DEGREES_270}){
+        assert(captureSurfacePng(&display,&source,0,0,2,3,"fixture",320,240,logical));
+        const auto expected=saved;
+        for(const auto panel:{RR_ROTATION_DEGREES_0,RR_ROTATION_DEGREES_270}){
+            const auto presentation=static_cast<rr_rotation_t>((int(logical)+int(panel))%4);
+            assert(captureSurfacePng(&display,&source,0,0,2,3,"fixture",320,240,logicalCaptureRotation(presentation,panel)));
+            assert(saved.width==expected.width && saved.height==expected.height && saved.bytes==expected.bytes);
+            assert(allocations==0);
+        }
+    }
+    assert(logicalCaptureRotation(RR_ROTATION_DEGREES_270,RR_ROTATION_DEGREES_270)==RR_ROTATION_DEGREES_0); // P default
+    assert(logicalCaptureRotation(RR_ROTATION_DEGREES_0,RR_ROTATION_DEGREES_0)==RR_ROTATION_DEGREES_0); // MP/SDL default
+    assert(logicalCaptureRotation(RR_ROTATION_DEGREES_180,RR_ROTATION_DEGREES_270)==RR_ROTATION_DEGREES_270); // P Tate
+    assert(logicalCaptureRotation(RR_ROTATION_DEGREES_270,RR_ROTATION_DEGREES_0)==RR_ROTATION_DEGREES_270); // MP Tate
+    assert(logicalCaptureRotation(RR_ROTATION_DEGREES_0,RR_ROTATION_DEGREES_270)==RR_ROTATION_DEGREES_90); // P reverse Tate
     failWrite=true;assert(!captureSurfacePng(&display,&source,0,0,2,3,"fixture",320,240,RR_ROTATION_DEGREES_0));assert(allocations==0);
     assert(!captureSurfacePng(&display,nullptr,0,0,2,3,"fixture",320,240,RR_ROTATION_DEGREES_0));
     std::cout<<"Atomic state/preview, slot isolation, failed capture, bounds, aspect, rotation and cleanup passed\n";

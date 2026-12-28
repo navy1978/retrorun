@@ -58,6 +58,7 @@ retro_hw_context_reset_t retro_context_destroy;
 static struct retro_perf_counter *perf_counters[MAX_COUNTERS];
 static int perf_counter_count = 0;
 static rr::ArchiveContent game_archive;
+static std::string vfsCoreLibraryName;
 void core_discard_prepared_content() noexcept {game_archive.reset();}
 
 typedef std::map<std::string, std::string> varmap_t;
@@ -226,6 +227,14 @@ static void log_unhandled_environment_once(unsigned cmd)
         logger.log(Logger::DEB, "Unhandled env #%u (further occurrences suppressed)", cmd);
 }
 
+// Mupen64Plus-Next requests RetroArch's private wait-cancellation hook even
+// on other frontends, then invokes it without checking for null on unload.
+// RetroRun has no RetroArch runloop/audio wait gates. Its synchronous GO2
+// submission and owned audio worker are stopped by the normal lifecycle.
+static bool clear_retroarch_thread_waits(unsigned command, void*) {
+    return command==0 || command==1;
+}
+
 // --- Environment callback ---
 
 bool core_environment(unsigned cmd, void *data)
@@ -233,6 +242,10 @@ bool core_environment(unsigned cmd, void *data)
     bool *bval;
     switch (cmd)
     {
+    case 0x800003: // RETRO_ENVIRONMENT_GET_CLEAR_ALL_THREAD_WAITS_CB (RetroArch private)
+        if (!data) return false;
+        *static_cast<retro_environment_t*>(data)=clear_retroarch_thread_waits;
+        return true;
     case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
     {
         bval = (bool *)data;
@@ -273,7 +286,8 @@ bool core_environment(unsigned cmd, void *data)
     }
 
     case RETRO_ENVIRONMENT_GET_VFS_INTERFACE:
-        return rr::vfs::provide(static_cast<retro_vfs_interface_info*>(data));
+        return rr::vfs::provideForCore(vfsCoreLibraryName.c_str(),
+            static_cast<retro_vfs_interface_info*>(data));
 
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
     {
@@ -600,6 +614,15 @@ bool core_environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_GET_VARIABLE:
     {
         retro_variable *var = (retro_variable *)data;
+        // Cores may query internal options without an exported key. A failed
+        // lookup must return false, never construct std::string from nullptr.
+        if (!var || !var->key) {
+            if (var) var->value = nullptr;
+            static bool reported = false;
+            if (!reported) { logger.log(Logger::WARN, "GET_VARIABLE without an option key; returning unavailable"); reported = true; }
+            return false;
+        }
+        var->value = nullptr;
         bool found = false;
 
         std::map<std::string, std::string>::iterator it = conf_map.find(var->key);
@@ -658,6 +681,7 @@ void core_load(const char *sofile)
     void (*set_audio_sample)(retro_audio_sample_t) = NULL;
     void (*set_audio_sample_batch)(retro_audio_sample_batch_t) = NULL;
 
+    vfsCoreLibraryName.clear();
     memset(&g_retro, 0, sizeof(g_retro));
     g_retro.handle = dlopen(sofile, RTLD_LAZY);
 
@@ -696,6 +720,13 @@ void core_load(const char *sofile)
     load_optional_retro_sym(g_retro.flycast_retrorun_core_variant_v1,
                             "flycast_retrorun_core_variant_v1");
 
+    // Decide optional VFS compatibility before any core callbacks can request
+    // it, including retro_set_environment itself. Use identity, not filenames.
+    struct retro_system_info compatibilityInfo{};
+    g_retro.retro_get_system_info(&compatibilityInfo);
+    vfsCoreLibraryName=compatibilityInfo.library_name?compatibilityInfo.library_name:"";
+    if(vfsCoreLibraryName=="PCSX-ReARMed")
+        logger.log(Logger::INF,"PCSX-ReARMed uses its internal file I/O for legacy stdio compatibility");
     set_environment(core_environment);
     set_video_refresh(core_video_refresh);
     set_input_poll(core_input_poll);
