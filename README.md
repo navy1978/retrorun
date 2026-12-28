@@ -8,13 +8,11 @@ RetroRun is a lightweight libretro frontend for Linux handhelds and macOS.
 It supports software and OpenGL/OpenGL ES cores, save states, an on-screen
 menu, RetroAchievements and screen decorations.
 
-## Version 3.2.3
+## Version 3.2.6
 
-- Add native RG ARC-D controls, game/menu rotation and on-screen message positioning.
-- Fix OpenAL audio buffer reuse during save-state loading and menu transitions.
-- Improve Linux SDL2 package builds and controller database overrides.
-- Preserve RG351V hotkeys across different SDL controller layouts.
-- Document UnofficialOS integration tested on RG353M.
+- Fix threaded N64 input, shutdown and ARM64 core compatibility.
+- Correct portrait viewports and keep screenshots and state previews upright.
+- Improve DOSBox Pure startup, stock PCSX compatibility and OSD themes.
 
 See [changelog.txt](changelog.txt) for release history.
 

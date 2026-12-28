@@ -8,6 +8,16 @@
                  -= Light Libretro Front-end =-
 
 =================================
+Version 3.2.6 (Dec 28, 2026)
+---------------------------------
+- Fix threaded N64 input and native shutdown.
+- Fix DOSBox Pure options, oversized viewports and audio startup.
+- Correct portrait viewports and internal MAME rotation.
+- Preserve screenshot aspect and exclude panel rotation from state previews.
+- Preserve ARM64 registers across core calls and support stock PCSX file I/O.
+- Add neon and black-and-white OSD palettes.
+
+=================================
 Version 3.2.5 (Nov 5, 2026)
 ---------------------------------
 - Keep menu/exit hotkeys usable when a core skips input polling.
