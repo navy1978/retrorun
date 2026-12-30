@@ -1192,6 +1192,23 @@ int retrorun_main(int argc, char *argv[])
         MenuItem("Loading screen (restart)", getLoadingScreenSetting,
                  setLoadingScreenSetting, "bool")};
 
+#if defined(RR_VULKAN) && !defined(RR_PLATFORM_SDL)
+    if (isFlycast() || isFlycast2021()) {
+        const auto renderer = [] {
+            return configValue("retrorun_video_renderer", "opengl") == "vulkan"
+                ? static_cast<int>(SDLVideoRenderer::Vulkan)
+                : static_cast<int>(SDLVideoRenderer::OpenGL);
+        };
+        itemsVideo.emplace_back("Renderer (restart)", renderer, [renderer](int button) {
+            if (button != LEFT && button != RIGHT) return;
+            const auto next = renderer() == static_cast<int>(SDLVideoRenderer::Vulkan)
+                ? "opengl" : "vulkan";
+            if (!persistVideoSetting("retrorun_video_renderer", next))
+                logger.log(Logger::ERR, "Unable to save the video renderer");
+        }, "video-renderer");
+    }
+#endif
+
     std::vector<MenuItem> itemsPerformance = {
         MenuItem("Adaptive frameskip", getAdaptiveFrameskipSetting,
                  setAdaptiveFrameskipSetting, "bool"),

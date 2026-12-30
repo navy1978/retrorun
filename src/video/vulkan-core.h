@@ -6,6 +6,7 @@
 namespace rr::vulkan {
 bool available();
 bool requested();
+unsigned dmaMode();
 bool environment(unsigned command, void* data);
 struct DmaTarget {
     int fd;

@@ -431,9 +431,8 @@ void video_configure(struct retro_game_geometry *geom)
     }
 #ifdef RR_VULKAN
 #ifdef RR_PLATFORM_GO2
-    const auto* dma = std::getenv("RR_VULKAN_DMABUF");
-    if (surface && rr::vulkan::active() && dma &&
-        (std::strcmp(dma, "1") == 0 || std::strcmp(dma, "2") == 0)) {
+    const auto dma = rr::vulkan::dmaMode();
+    if (surface && rr::vulkan::active() && dma != 0) {
         const auto target = [](rr_surface_t* frame) -> rr::vulkan::DmaTarget {
             const int fd = rr_surface_dma_fd(frame);
             return {fd > 0 ? fd : -1, rr_surface_allocation_size(frame),
@@ -441,7 +440,7 @@ void video_configure(struct retro_game_geometry *geom)
         };
         rr::vulkan::DmaTarget targets[2]{target(surface)};
         unsigned count = targets[0].fd >= 0 ? 1 : 0;
-        if (count && std::strcmp(dma, "2") == 0) {
+        if (count && dma == 2) {
             vulkanDmaExtra = rr_surface_create(display, rr_surface_width_get(surface),
                                                rr_surface_height_get(surface), color_format);
             if (vulkanDmaExtra) {

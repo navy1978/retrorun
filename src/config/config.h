@@ -53,9 +53,10 @@ int configValueInteger(const std::string &setting, int fallback,
 // Active config file path (set during initConfig)
 extern std::string activeConfigFile;
 
+enum class SDLVideoRenderer { Auto = 0, Software, OpenGL, Vulkan };
+
 // SDL-specific settings (only relevant on SDL builds)
 #ifdef RR_PLATFORM_SDL
-enum class SDLVideoRenderer { Auto = 0, Software, OpenGL, Vulkan };
 extern SDLVideoRenderer sdlVideoRenderer;
 extern bool sdlVsync;
 #endif

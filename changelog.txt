@@ -11,6 +11,7 @@
 Unreleased
 ---------------------------------
 - Add optional Linux Vulkan rendering and GO2 DMA-BUF presentation.
+- Add a Flycast renderer selector and optional Vulkan texture compositor.
 - Confirm game resume when pressing Back from the main menu.
 
 =================================

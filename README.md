@@ -34,6 +34,14 @@ Build with `make linux-go2 VULKAN=1` or `make linux-sdl2 VULKAN=1`.
 Install Vulkan headers at build time and a compatible loader and driver on
 the target. Set `RR_ENABLE_VULKAN=1` to prefer Vulkan. On GO2,
 `RR_VULKAN_DMABUF=2` enables the optional two-buffer DMA-BUF path.
+Add `RR_VULKAN_COMPOSITOR=1` to test sampling the core's RGBA or BGRA
+texture directly into the DMA-BUF. The native presenter still handles
+display rotation and overlays. The regular copy path remains available.
+
+For Flycast on GO2, use **Video → Renderer (restart)** to select Vulkan for
+the next launch. OpenGL is the default. The equivalent configuration is
+`retrorun_video_renderer = vulkan`. This requires a Vulkan-enabled Flycast
+core and a compatible loader and driver.
 
 For PPSSPP testing, use `ppsspp_frame_duplication = disabled`. This improves
 audio continuity in some 30 FPS games. Higher-rate titles can still run

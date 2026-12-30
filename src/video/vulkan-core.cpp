@@ -1,6 +1,9 @@
 #include "vulkan-core.h"
+#include "vulkan-dma-compositor-spirv.h"
 
 #include "diagnostics/logger.h"
+#include "config.h"
+#include "globals.h"
 
 #include <algorithm>
 #include <array>
@@ -31,6 +34,7 @@ struct DmaFrame {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    VkDescriptorSet descriptors = VK_NULL_HANDLE;
     size_t capacity = 0;
     unsigned stride = 0;
     unsigned width = 0, height = 0;
@@ -50,6 +54,12 @@ struct Context {
     size_t capacity = 0;
     std::array<DmaFrame, 2> dmaFrames{};
     std::atomic<unsigned> dmaCount{0}, nextDma{0};
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout compositorSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout compositorLayout = VK_NULL_HANDLE;
+    VkPipeline compositor = VK_NULL_HANDLE;
+    VkDescriptorPool compositorPool = VK_NULL_HANDLE;
+    bool compositorUsed = false;
     int pendingDma = -1;
     int displayedDma = -1;
     bool reset = false;
@@ -80,7 +90,10 @@ struct Context {
     void allocate(size_t bytes);
     void attachDma(DmaFrame& target, const DmaTarget& info);
     void detachDma();
-    void submit(bool read, DmaFrame* dma, unsigned width, unsigned height);
+    void createCompositor();
+    void releaseCompositor();
+    void compose(DmaFrame& output, VkImageLayout layout, unsigned width, unsigned height);
+    void submit(bool read, DmaFrame* dma, bool sampleTexture, unsigned width, unsigned height);
 };
 
 Context context;
@@ -149,6 +162,113 @@ void Context::detachDma()
     pendingDma = displayedDma = -1;
 }
 
+void Context::createCompositor()
+{
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.addressModeU = samplerInfo.addressModeV =
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VK_CHECK(VK_DEVICE(vkCreateSampler)(api.device, &samplerInfo, nullptr, &sampler));
+
+    const VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.bindingCount = 2;
+    setInfo.pBindings = bindings;
+    VK_CHECK(VK_DEVICE(vkCreateDescriptorSetLayout)(api.device, &setInfo, nullptr, &compositorSetLayout));
+
+    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t)};
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &compositorSetLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &parameters;
+    VK_CHECK(VK_DEVICE(vkCreatePipelineLayout)(api.device, &layoutInfo, nullptr, &compositorLayout));
+
+    VkShaderModuleCreateInfo shader{};
+    shader.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    shader.codeSize = sizeof(dmaCompositorShader);
+    shader.pCode = dmaCompositorShader;
+    VkShaderModule module = VK_NULL_HANDLE;
+    VK_CHECK(VK_DEVICE(vkCreateShaderModule)(api.device, &shader, nullptr, &module));
+
+    VkComputePipelineCreateInfo pipeline{};
+    pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipeline.stage.module = module;
+    pipeline.stage.pName = "main";
+    pipeline.layout = compositorLayout;
+    const auto result = VK_DEVICE(vkCreateComputePipelines)(api.device, VK_NULL_HANDLE, 1,
+                                                            &pipeline, nullptr, &compositor);
+    VK_DEVICE(vkDestroyShaderModule)(api.device, module, nullptr);
+    require(result, "Create Vulkan texture compositor");
+
+    constexpr uint32_t slots = 2;
+    const VkDescriptorPoolSize sizes[] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, slots},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, slots},
+    };
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.maxSets = slots;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = sizes;
+    VK_CHECK(VK_DEVICE(vkCreateDescriptorPool)(api.device, &poolInfo, nullptr, &compositorPool));
+}
+
+void Context::releaseCompositor()
+{
+    if (compositorPool) VK_DEVICE(vkDestroyDescriptorPool)(api.device, compositorPool, nullptr);
+    if (compositor) VK_DEVICE(vkDestroyPipeline)(api.device, compositor, nullptr);
+    if (compositorLayout) VK_DEVICE(vkDestroyPipelineLayout)(api.device, compositorLayout, nullptr);
+    if (compositorSetLayout)
+        VK_DEVICE(vkDestroyDescriptorSetLayout)(api.device, compositorSetLayout, nullptr);
+    if (sampler) VK_DEVICE(vkDestroySampler)(api.device, sampler, nullptr);
+    compositorPool = VK_NULL_HANDLE;
+    compositor = VK_NULL_HANDLE;
+    compositorLayout = VK_NULL_HANDLE;
+    compositorSetLayout = VK_NULL_HANDLE;
+    sampler = VK_NULL_HANDLE;
+    compositorUsed = false;
+}
+
+void Context::compose(DmaFrame& output, VkImageLayout layout, unsigned width, unsigned height)
+{
+    const VkDescriptorImageInfo texture{sampler, image.image_view, layout};
+    const VkDescriptorBufferInfo buffer{output.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[2]{};
+    for (unsigned binding = 0; binding < 2; ++binding) {
+        writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[binding].dstSet = output.descriptors;
+        writes[binding].dstBinding = binding;
+        writes[binding].descriptorCount = 1;
+    }
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &texture;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &buffer;
+    VK_DEVICE(vkUpdateDescriptorSets)(api.device, 2, writes, 0, nullptr);
+
+    const uint32_t parameters[] = {width, height,
+        static_cast<uint32_t>(output.stride / sizeof(uint32_t)), core.bottom_left_origin ? 1u : 0u};
+    VK_DEVICE(vkCmdBindPipeline)(output.command, VK_PIPELINE_BIND_POINT_COMPUTE, compositor);
+    VK_DEVICE(vkCmdBindDescriptorSets)(output.command, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      compositorLayout, 0, 1, &output.descriptors, 0, nullptr);
+    VK_DEVICE(vkCmdPushConstants)(output.command, compositorLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                  0, sizeof(parameters), parameters);
+    VK_DEVICE(vkCmdDispatch)(output.command, (width + 7) / 8, (height + 7) / 8, 1);
+    if (!compositorUsed) {
+        logger.log(Logger::INF, "Vulkan texture compositor active (DMA-BUF)");
+        compositorUsed = true;
+    }
+}
+
 void Context::attachDma(DmaFrame& target, const DmaTarget& requested)
 {
     const int fd = requested.fd;
@@ -167,6 +287,7 @@ void Context::attachDma(DmaFrame& target, const DmaTarget& requested)
     buffer.pNext = &external;
     buffer.size = bytes;
     buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (compositor) buffer.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     VK_CHECK(VK_DEVICE(vkCreateBuffer)(api.device, &buffer, nullptr, &target.buffer));
     VkMemoryRequirements requirements{};
     VK_DEVICE(vkGetBufferMemoryRequirements)(api.device, target.buffer, &requirements);
@@ -200,11 +321,20 @@ void Context::attachDma(DmaFrame& target, const DmaTarget& requested)
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     VK_CHECK(VK_DEVICE(vkCreateFence)(api.device, &fenceInfo, nullptr, &target.fence));
+    if (compositor) {
+        VkDescriptorSetAllocateInfo set{};
+        set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        set.descriptorPool = compositorPool;
+        set.descriptorSetCount = 1;
+        set.pSetLayouts = &compositorSetLayout;
+        VK_CHECK(VK_DEVICE(vkAllocateDescriptorSets)(api.device, &set, &target.descriptors));
+    }
     target.capacity = bytes;
     target.stride = stride;
 }
 
-void Context::submit(bool read, DmaFrame* dma, unsigned frameWidth, unsigned frameHeight)
+void Context::submit(bool read, DmaFrame* dma, bool sampleTexture,
+                     unsigned frameWidth, unsigned frameHeight)
 {
     const auto command = dma ? dma->command : copy;
     const auto completion = dma ? dma->fence : fence;
@@ -225,13 +355,19 @@ void Context::submit(bool read, DmaFrame* dma, unsigned frameWidth, unsigned fra
 
         const auto range = image.create_info.subresourceRange;
         const auto layout = image.image_layout == VK_IMAGE_LAYOUT_GENERAL
-            ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            ? VK_IMAGE_LAYOUT_GENERAL
+            : (sampleTexture ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                             : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const auto workStage = sampleTexture ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                             : VK_PIPELINE_STAGE_TRANSFER_BIT;
+        const auto writeAccess = sampleTexture ? VK_ACCESS_SHADER_WRITE_BIT
+                                               : VK_ACCESS_TRANSFER_WRITE_BIT;
         VkImageMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         barrier.oldLayout = image.image_layout;
         barrier.newLayout = layout;
         barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.dstAccessMask = sampleTexture ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image.create_info.image;
@@ -239,32 +375,36 @@ void Context::submit(bool read, DmaFrame* dma, unsigned frameWidth, unsigned fra
         const auto pipelineBarrier = VK_DEVICE(vkCmdPipelineBarrier);
         VkBufferMemoryBarrier acquire{};
         acquire.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        acquire.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        acquire.dstAccessMask = writeAccess;
         acquire.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
         acquire.dstQueueFamilyIndex = api.queue_index;
         acquire.buffer = output;
         acquire.size = VK_WHOLE_SIZE;
-        pipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        pipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, workStage,
                         0, 0, nullptr, dma ? 1 : 0, &acquire, 1, &barrier);
 
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, range.baseMipLevel, range.baseArrayLayer, 1};
-        if (dma) region.bufferRowLength = dma->stride / sizeof(uint32_t);
-        region.imageExtent = {frameWidth, frameHeight, 1};
-        VK_DEVICE(vkCmdCopyImageToBuffer)(command, barrier.image, layout, output, 1, &region);
+        if (sampleTexture) {
+            compose(*dma, layout, frameWidth, frameHeight);
+        } else {
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, range.baseMipLevel, range.baseArrayLayer, 1};
+            if (dma) region.bufferRowLength = dma->stride / sizeof(uint32_t);
+            region.imageExtent = {frameWidth, frameHeight, 1};
+            VK_DEVICE(vkCmdCopyImageToBuffer)(command, barrier.image, layout, output, 1, &region);
+        }
 
         std::swap(barrier.oldLayout, barrier.newLayout);
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.srcAccessMask = barrier.dstAccessMask;
         barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         VkBufferMemoryBarrier host{};
         host.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        host.srcAccessMask = writeAccess;
         host.dstAccessMask = dma ? 0 : VK_ACCESS_HOST_READ_BIT;
         host.srcQueueFamilyIndex = dma ? api.queue_index : VK_QUEUE_FAMILY_IGNORED;
         host.dstQueueFamilyIndex = dma ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED;
         host.buffer = output;
         host.size = VK_WHOLE_SIZE;
-        pipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        pipelineBarrier(command, workStage,
                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
                         0, 0, nullptr, 1, &host, 1, &barrier);
         VK_CHECK(VK_DEVICE(vkEndCommandBuffer)(command));
@@ -339,11 +479,26 @@ bool active()
     return context.core.context_type == RETRO_HW_CONTEXT_VULKAN;
 }
 
+bool configuredForFlycast()
+{
+    return (isFlycast() || isFlycast2021()) &&
+           configValue("retrorun_video_renderer", "opengl") == "vulkan";
+}
+
 bool requested()
 {
     const auto* value = std::getenv("RR_ENABLE_VULKAN");
-    return active() ||
-        (value && std::strcmp(value, "1") == 0);
+    return active() || (value ? std::strcmp(value, "1") == 0 : configuredForFlycast());
+}
+
+unsigned dmaMode()
+{
+    if (const auto* mode = std::getenv("RR_VULKAN_DMABUF")) {
+        if (std::strcmp(mode, "1") == 0) return 1;
+        if (std::strcmp(mode, "2") == 0) return 2;
+        return 0;
+    }
+    return configuredForFlycast() ? 2 : 0;
 }
 
 bool available()
@@ -452,12 +607,36 @@ void start(const DmaTarget* targets, unsigned count)
     VK_CHECK(VK_CONTEXT_DEVICE(vkCreateFence)(api.device, &fence, nullptr, &context.fence));
 
     if (count) {
-        try {
-            for (unsigned i = 0; i < count; ++i) context.attachDma(context.dmaFrames.at(i), targets[i]);
+        const auto attach = [&] {
+            for (unsigned i = 0; i < count; ++i)
+                context.attachDma(context.dmaFrames.at(i), targets[i]);
             context.dmaCount = count;
-        } catch (const std::exception& error) {
-            context.detachDma();
-            logger.log(Logger::WARN, "Vulkan DMA-BUF unavailable: %s", error.what());
+        };
+        const auto* compose = std::getenv("RR_VULKAN_COMPOSITOR");
+        if (compose ? std::strcmp(compose, "1") == 0 : configuredForFlycast()) {
+            try {
+                uint32_t queueCount = 0;
+                const auto properties = VK_INSTANCE(vkGetPhysicalDeviceQueueFamilyProperties);
+                properties(api.gpu, &queueCount, nullptr);
+                std::vector<VkQueueFamilyProperties> queues(queueCount);
+                properties(api.gpu, &queueCount, queues.data());
+                if (!(queues.at(api.queue_index).queueFlags & VK_QUEUE_COMPUTE_BIT))
+                    throw std::runtime_error("Vulkan core queue cannot run compute");
+                context.createCompositor();
+                attach();
+            } catch (const std::exception& error) {
+                context.detachDma();
+                context.releaseCompositor();
+                logger.log(Logger::WARN, "Vulkan texture compositor unavailable: %s", error.what());
+            }
+        }
+        if (!dmaActive()) {
+            try {
+                attach();
+            } catch (const std::exception& error) {
+                context.detachDma();
+                logger.log(Logger::WARN, "Vulkan DMA-BUF unavailable: %s", error.what());
+            }
         }
     }
     logger.log(Logger::INF, "Vulkan device: %s (%s, %u DMA buffers)", properties.deviceName,
@@ -513,6 +692,7 @@ void release()
     if (api.device) {
         VK_CONTEXT_DEVICE(vkDeviceWaitIdle)(api.device);
         context.detachDma();
+        context.releaseCompositor();
         context.releaseStaging();
         if (context.fence) VK_CONTEXT_DEVICE(vkDestroyFence)(api.device, context.fence, nullptr);
         if (context.pool) VK_CONTEXT_DEVICE(vkDestroyCommandPool)(api.device, context.pool, nullptr);
@@ -547,10 +727,13 @@ const void* frame(const void* data, unsigned& width, unsigned& height, size_t& p
     const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
     const auto index = context.nextDma.load();
     auto& candidate = context.dmaFrames[index];
-    const bool dma = read && allowDma && dmaActive() && bgra && !context.core.bottom_left_origin &&
+    const bool sampleTexture = context.compositor && context.image.image_view &&
+        (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM);
+    const bool dma = read && allowDma && dmaActive() &&
+        (sampleTexture || (bgra && !context.core.bottom_left_origin)) &&
         width <= candidate.stride / sizeof(uint32_t) &&
         size_t(candidate.stride) * height <= candidate.capacity;
-    context.submit(read, dma ? &candidate : nullptr, width, height);
+    context.submit(read, dma ? &candidate : nullptr, dma && sampleTexture, width, height);
     if (dma) {
         candidate.width = width;
         candidate.height = height;

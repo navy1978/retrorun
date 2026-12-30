@@ -1,0 +1,24 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D coreTexture;
+layout(std430, binding = 1) writeonly buffer Scanout {
+    uint pixels[];
+};
+
+layout(push_constant) uniform Frame {
+    uint width;
+    uint height;
+    uint stride;
+    uint flipY;
+} frame;
+
+void main() {
+    uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (pixel.x >= frame.width || pixel.y >= frame.height)
+        return;
+
+    uint sourceY = frame.flipY != 0 ? frame.height - 1 - pixel.y : pixel.y;
+    vec4 color = texelFetch(coreTexture, ivec2(pixel.x, sourceY), 0);
+    pixels[pixel.y * frame.stride + pixel.x] = packUnorm4x8(color.bgra);
+}
