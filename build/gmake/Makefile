@@ -35,6 +35,11 @@ else
   HYBRID_LIBS =
 endif
 
+ifeq ($(VULKAN),1)
+  BUILD_SUFFIX := $(BUILD_SUFFIX)-vulkan
+  DEFINES += -DRR_VULKAN $(VULKAN_CFLAGS)
+endif
+
 ifeq ($(config),debug)
   OBJDIR     = obj/Debug$(BUILD_SUFFIX)
   TARGETDIR  = ../..
@@ -157,6 +162,9 @@ RCHEEVOS_SOURCES := ../../deps/rcheevos/src/rc_client.c ../../deps/rcheevos/src/
 	$(wildcard ../../deps/rcheevos/src/rapi/*.c)
 RCHEEVOS_OBJECTS := $(patsubst ../../deps/rcheevos/src/%.c,$(OBJDIR)/rcheevos/%.o,$(RCHEEVOS_SOURCES))
 OBJECTS += $(RCHEEVOS_OBJECTS)
+ifeq ($(VULKAN),1)
+OBJECTS += $(OBJDIR)/video/vulkan-core.o
+endif
 
 .DEFAULT_GOAL := all
 include ../disc-reader.mk

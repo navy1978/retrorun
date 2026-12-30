@@ -825,6 +825,8 @@ int go2_surface_stride_get(go2_surface_t *surface)
     return surface->stride;
 }
 
+uint64_t go2_surface_size_get(go2_surface_t *surface) { return surface->size; }
+
 go2_display_t *go2_surface_display_get(go2_surface_t *surface)
 {
     return surface->display;

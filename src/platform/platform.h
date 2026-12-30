@@ -180,6 +180,10 @@ int rr_surface_width_get(rr_surface_t* surface);
 int rr_surface_height_get(rr_surface_t* surface);
 uint32_t rr_surface_format_get(rr_surface_t* surface);
 int rr_surface_stride_get(rr_surface_t* surface);
+#ifdef RR_PLATFORM_GO2
+int rr_surface_dma_fd(rr_surface_t* surface);
+size_t rr_surface_allocation_size(rr_surface_t* surface);
+#endif
 void* rr_surface_map(rr_surface_t* surface);
 void rr_surface_unmap(rr_surface_t* surface);
 void rr_surface_blit(rr_surface_t* source, int src_x, int src_y, int src_w, int src_h,

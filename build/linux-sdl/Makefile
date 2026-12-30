@@ -69,6 +69,12 @@ SOURCES := \
   src/services/network_status.cpp \
   src/main.cpp
 
+ifeq ($(VULKAN),1)
+OBJDIR := $(OBJDIR)-vulkan
+COMMON_FLAGS += -DRR_VULKAN $(VULKAN_CFLAGS)
+SOURCES += src/video/vulkan-core.cpp
+endif
+
 RCHEEVOS_SOURCES := deps/rcheevos/src/rc_client.c deps/rcheevos/src/rc_compat.c \
   deps/rcheevos/src/rc_libretro.c deps/rcheevos/src/rc_util.c deps/rcheevos/src/rc_version.c \
   $(patsubst $(ROOT)/%,%,$(wildcard $(ROOT)/deps/rcheevos/src/rcheevos/*.c)) \

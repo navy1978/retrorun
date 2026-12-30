@@ -8,6 +8,12 @@
                  -= Light Libretro Front-end =-
 
 =================================
+Unreleased
+---------------------------------
+- Add optional Linux Vulkan rendering and GO2 DMA-BUF presentation.
+- Confirm game resume when pressing Back from the main menu.
+
+=================================
 Version 3.2.6 (Dec 28, 2026)
 ---------------------------------
 - Fix threaded N64 input and native shutdown.

@@ -1,3 +1,4 @@
+#include "vulkan-core.h"
 /*
 retrorun - libretro frontend for Anbernic Devices
 Copyright (C) 2020  OtherCrashOverride
@@ -220,8 +221,23 @@ bool video_show_startup_loading()
     }
 }
 
+#if defined(RR_VULKAN) && defined(RR_PLATFORM_GO2)
+static rr_surface_t* vulkanDmaExtra = nullptr;
+#endif
+
+rr_surface_t* videoGameSurface()
+{
+#if defined(RR_VULKAN) && defined(RR_PLATFORM_GO2)
+    if (rr::vulkan::dmaFrameIndex() == 1) return vulkanDmaExtra;
+#endif
+    return surface;
+}
+
 void video_configure(struct retro_game_geometry *geom)
 {
+#ifdef RR_VULKAN
+    if (rr::vulkan::active()) color_format = RR_PIXEL_FORMAT_XRGB8888;
+#endif
     video_stop_startup_loading();
     logger.log(Logger::DEB, "Configuring video...");
 #ifdef RR_PLATFORM_SDL
@@ -413,10 +429,38 @@ void video_configure(struct retro_game_geometry *geom)
 
         logger.log(Logger::DEB, "video_configured: rect=%d, %d, %d, %d\n", y, x, h, w);
     }
+#ifdef RR_VULKAN
+#ifdef RR_PLATFORM_GO2
+    const auto* dma = std::getenv("RR_VULKAN_DMABUF");
+    if (surface && rr::vulkan::active() && dma &&
+        (std::strcmp(dma, "1") == 0 || std::strcmp(dma, "2") == 0)) {
+        const auto target = [](rr_surface_t* frame) -> rr::vulkan::DmaTarget {
+            const int fd = rr_surface_dma_fd(frame);
+            return {fd > 0 ? fd : -1, rr_surface_allocation_size(frame),
+                    static_cast<unsigned>(rr_surface_stride_get(frame))};
+        };
+        rr::vulkan::DmaTarget targets[2]{target(surface)};
+        unsigned count = targets[0].fd >= 0 ? 1 : 0;
+        if (count && std::strcmp(dma, "2") == 0) {
+            vulkanDmaExtra = rr_surface_create(display, rr_surface_width_get(surface),
+                                               rr_surface_height_get(surface), color_format);
+            if (vulkanDmaExtra) {
+                targets[1] = target(vulkanDmaExtra);
+                if (targets[1].fd >= 0) count = 2;
+            }
+        }
+        rr::vulkan::start(targets, count);
+    } else
+#endif
+        rr::vulkan::start();
+#endif
 }
 
 void video_prepare_core_unload()
 {
+#ifdef RR_VULKAN
+    rr::vulkan::stop();
+#endif
 #ifndef RR_PLATFORM_SDL
     video_worker_stop();
     if (presenter)
@@ -464,6 +508,13 @@ bool video_reconfigure_geometry(const struct retro_game_geometry* geom)
 
     if (!isOpenGL && surface &&
         (requested_max_width > max_width || requested_max_height > max_height)) {
+#ifdef RR_VULKAN
+        if (rr::vulkan::dmaActive()) rr::vulkan::detachDmaTarget();
+#ifdef RR_PLATFORM_GO2
+        if (vulkanDmaExtra) rr_surface_destroy(vulkanDmaExtra);
+        vulkanDmaExtra = nullptr;
+#endif
+#endif
         rr_surface_destroy(surface);
         const int aw = ALIGN(requested_max_width, 32);
         const int ah = ALIGN(requested_max_height, 32);
@@ -504,6 +555,13 @@ bool video_reconfigure_base_geometry(const struct retro_game_geometry* geom)
 
 void video_deinit()
 {
+#ifdef RR_VULKAN
+    rr::vulkan::release();
+#ifdef RR_PLATFORM_GO2
+    if (vulkanDmaExtra) rr_surface_destroy(vulkanDmaExtra);
+    vulkanDmaExtra = nullptr;
+#endif
+#endif
 #ifndef RR_PLATFORM_SDL
     go2_profile::finish();
 #endif
@@ -843,6 +901,12 @@ inline void presenter_post(int width, int height)
 
 bool drawNonOpenGL(const void *data, unsigned width, unsigned height, size_t pitch, rr_surface_t* target, bool effects)
 {
+#ifdef RR_VULKAN
+    if (!isOpenGL && data == RETRO_HW_FRAME_BUFFER_VALID && rr::vulkan::dmaActive()) {
+        if (target) rr_surface_blit_pixels(videoGameSurface(), 0, 0, width, height, target, 0, 0, width, height);
+        return true;
+    }
+#endif
     rr_surface_t* output=target?target:surface;
     const auto shader=effects?videoShader:RR_VIDEO_SHADER_OFF;
 #ifndef RR_PLATFORM_SDL
@@ -1082,7 +1146,7 @@ inline void core_video_refresh_NON_OPENGL(const void *data, unsigned width, unsi
     if (!showStatus)
     {
         rr_presenter_post(presenter,
-                           surface,
+                           videoGameSurface(),
                            0, 0, width, height,
                            x, y, w, h,
                            getRotation());
@@ -1267,7 +1331,7 @@ static void video_worker_stop()
 const void *lastData;
 size_t lastPitch;
 rr_surface_t* video_capture_software_frame(){
-    if(isOpenGL || !lastData || lastData==RETRO_HW_FRAME_BUFFER_VALID || !currentWidth || !currentHeight || !surface)return nullptr;
+    if(isOpenGL || !lastData || !currentWidth || !currentHeight || !surface)return nullptr;
     auto* image=rr_surface_create(display,currentWidth,currentHeight,rr_surface_format_get(surface));
     if(!image)return nullptr;
     if(!drawNonOpenGL(lastData,currentWidth,currentHeight,lastPitch,image,false)){rr_surface_destroy(image);return nullptr;}
@@ -1291,6 +1355,15 @@ void core_video_refresh(const void *data, unsigned width, unsigned height, size_
     if (measureBenchmark &&
         (isOpenGL ? data != RETRO_HW_FRAME_BUFFER_VALID : data == nullptr))
         benchmark_video_duplicate();
+
+#ifdef RR_VULKAN
+    try {
+        data = rr::vulkan::frame(data, width, height, pitch, videoShader == RR_VIDEO_SHADER_OFF);
+    } catch (const std::exception& error) {
+        logger.log(Logger::ERR, "Vulkan presentation failed: %s", error.what());
+        rr_runtime_fail(RR_EXIT_VIDEO);
+    }
+#endif
 
     const bool measureFastForward = input_ffwd_requested;
     const auto callbackStarted = measureFastForward

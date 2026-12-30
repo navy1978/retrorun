@@ -185,7 +185,7 @@ void MenuManager::handle_input(int buttonPressed)
                 {
                     mi.execute(A_BUTTON);
                 }
-                if (mi.isQuestion())
+                if (mi.isQuestion() || quit == 0)
                 {
                     // we go back to the main menu
                     if (!queueMenus.empty())
@@ -225,6 +225,9 @@ void MenuManager::handle_input(int buttonPressed)
                 }
                 currentMenu_ = mi.getMenu();
                 currentMenu_->resetSelected();
+                auto& submenuItems = currentMenu_->getItems();
+                if (!submenuItems.empty() && submenuItems.front().isQuit())
+                    submenuItems.front().setValue(0);
             }
             else
             {
@@ -239,6 +242,13 @@ void MenuManager::handle_input(int buttonPressed)
                 Menu *prevMenu = queueMenus.top();
                 queueMenus.pop();
                 currentMenu_ = prevMenu;
+            }
+            else if (currentMenu_ == rootMenu_ && rootBackMenu_ != nullptr)
+            {
+                queueMenus.push(rootMenu_);
+                currentMenu_ = rootBackMenu_;
+                currentMenu_->resetSelected();
+                currentMenu_->getItems().front().setValue(0);
             }
         }
     }
@@ -256,6 +266,12 @@ void MenuManager::setCurrentMenu(Menu *menu)
     currentMenu_ = menu;
     if (rootMenu_ == nullptr)
         rootMenu_ = menu;
+}
+
+void MenuManager::setRootBackMenu(Menu* menu)
+{
+    std::lock_guard<std::mutex> lock(current_menu_mutex_);
+    rootBackMenu_ = menu;
 }
 
 void MenuManager::beginSession()

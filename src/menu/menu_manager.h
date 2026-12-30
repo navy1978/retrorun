@@ -38,6 +38,7 @@ public:
     void handle_input_credits(int buttonPressed);
     Menu& getCurrentMenu();
     void setCurrentMenu(Menu* menu);
+    void setRootBackMenu(Menu* menu);
     Menu& getPreviousMenu();
     void setPreviousMenu(Menu* menu);
     void resetMenu();
@@ -48,6 +49,7 @@ private:
     Menu* currentMenu_ = nullptr;
     Menu* previousMenu_ = nullptr;
     Menu* rootMenu_ = nullptr;
+    Menu* rootBackMenu_ = nullptr;
     std::stack<Menu*> queueMenus;
     //std::queue<int> queueItems;
     std::mutex current_menu_mutex_;

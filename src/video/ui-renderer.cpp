@@ -482,7 +482,7 @@ bool uiRenderOverlays(const void* frame, unsigned width, unsigned height, size_t
             uiNotifyLoadingPresented();
             rr_presenter_wait_for_loading_screen(presenter, 450);
         } else {
-            rr_surface_t* base = isOpenGL ? gles_surface : surface;
+            rr_surface_t* base = isOpenGL ? gles_surface : videoGameSurface();
             const int source_y = isOpenGL ? gs_h - static_cast<int>(height) : 0;
             rr_presenter_post_multiple(presenter, base, &overlays,
                                        0, source_y, width, height,

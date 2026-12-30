@@ -195,6 +195,8 @@ int rr_surface_width_get(rr_surface_t* surface) { return go2_surface_width_get(s
 int rr_surface_height_get(rr_surface_t* surface) { return go2_surface_height_get(surface->native); }
 uint32_t rr_surface_format_get(rr_surface_t* surface) { return go2_surface_format_get(surface->native); }
 int rr_surface_stride_get(rr_surface_t* surface) { return go2_surface_stride_get(surface->native); }
+int rr_surface_dma_fd(rr_surface_t* surface) { return go2_surface_prime_fd(surface->native); }
+size_t rr_surface_allocation_size(rr_surface_t* surface) { return go2_surface_size_get(surface->native); }
 void* rr_surface_map(rr_surface_t* surface) { return go2_surface_map(surface->native); }
 void rr_surface_unmap(rr_surface_t* surface) { go2_surface_unmap(surface->native); }
 void rr_surface_blit(rr_surface_t* source, int sx, int sy, int sw, int sh, rr_surface_t* dest, int dx, int dy, int dw, int dh, rr_rotation_t rotation) { go2_surface_blit(source->native, sx, sy, sw, sh, dest->native, dx, dy, dw, dh, native_rotation(rotation)); }

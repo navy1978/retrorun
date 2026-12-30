@@ -42,6 +42,7 @@ void video_synchronize();
 bool video_reconfigure_base_geometry(const struct retro_game_geometry* geom);
 bool video_reconfigure_geometry(const struct retro_game_geometry* geom);
 void video_deinit();
+rr_surface_t* videoGameSurface();
 void resetCredisPosition();
 uintptr_t core_video_get_current_framebuffer();
 void core_video_refresh(const void * data, unsigned width, unsigned height, size_t pitch);

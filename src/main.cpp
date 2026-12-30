@@ -1,3 +1,4 @@
+#include "video/vulkan-core.h"
 #include "diagnostics/input_trace.h"
 /*
 retrorun - libretro frontend for Anbernic Devices
@@ -1000,6 +1001,9 @@ int retrorun_main(int argc, char *argv[])
         metadata.audio_backend = metadata.backend;
 #endif
         metadata.renderer = rr_platform_renderer_name();
+#ifdef RR_VULKAN
+        if (rr::vulkan::active()) metadata.renderer = rr::vulkan::dmaActive() ? "vulkan-dmabuf" : "vulkan-readback";
+#endif
         metadata.core_name = coreName;
         metadata.core_version = coreVersion;
         metadata.declared_fps = info.timing.fps;
@@ -1368,12 +1372,16 @@ int retrorun_main(int argc, char *argv[])
         itemsInfo.emplace_back(
             "Flycast catalog", &menuInfoFlycastCatalog, fake);
 
-    MenuItem menuItem_q = MenuItem("Are you sure?", [](int button) {
+    MenuItem menuItem_q = MenuItem("Quit game?", [](int button) {
         if (button == A_BUTTON) { isRunning = false; }
     });
     menuItem_q.setQuitItem();
     std::vector<MenuItem> quit_sure = {menuItem_q};
     Menu menuInfoQuit = Menu("Quit", quit_sure);
+
+    MenuItem resumeQuestion("Resume game?", resume);
+    resumeQuestion.setQuestionItem();
+    Menu menuConfirmResume("Resume", {resumeQuestion});
 
     Menu menuInfo = Menu("Info", itemsInfo);
     std::vector<MenuItem> items = {
@@ -1387,6 +1395,7 @@ int retrorun_main(int argc, char *argv[])
         MenuItem("Quit", &menuInfoQuit, fake)};
     Menu menu = Menu("Main Menu", items);
     menuManager.setCurrentMenu(&menu);
+    menuManager.setRootBackMenu(&menuConfirmResume);
 
     // --- Main loop ---
 

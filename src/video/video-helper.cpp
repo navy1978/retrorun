@@ -1342,7 +1342,7 @@ rr_surface_t* screenshotEffect(rr_surface_t* source,int sy,int width,int height)
 #endif
 bool gameScreenshot(const char* path,bool thumbnail){
     if(thumbnail && (!currentWidth || !currentHeight))return false;
-    rr_surface_t* source=surface;rr_surface_t* captured=nullptr;
+    rr_surface_t* source=videoGameSurface();rr_surface_t* captured=nullptr;
     if(thumbnail && !isOpenGL){captured=video_capture_software_frame();source=captured;}
     if(isOpenGL && context3D){
         if(thumbnail)captured=rr_context_capture_clean(context3D,currentWidth,currentHeight);

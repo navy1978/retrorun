@@ -28,6 +28,17 @@ The native backend supports Anbernic RG351M, RG351P, RG351V, RG351MP,
 RG552, RG503, RG353M, RG353V and RG ARC-D, plus Miniloong Pocket 1.
 SDL2 compatibility depends on the device and distribution.
 
+### Experimental Vulkan on Linux
+
+Build with `make linux-go2 VULKAN=1` or `make linux-sdl2 VULKAN=1`.
+Install Vulkan headers at build time and a compatible loader and driver on
+the target. Set `RR_ENABLE_VULKAN=1` to prefer Vulkan. On GO2,
+`RR_VULKAN_DMABUF=2` enables the optional two-buffer DMA-BUF path.
+
+For PPSSPP testing, use `ppsspp_frame_duplication = disabled`. This improves
+audio continuity in some 30 FPS games. Higher-rate titles can still run
+below full speed on low-end hardware.
+
 ## Documentation
 
 - [Building](doc/BUILDING.md): dependencies, GO2, SDL2, hybrid and macOS builds.

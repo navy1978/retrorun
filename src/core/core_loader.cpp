@@ -23,6 +23,8 @@ Copyright (C) 2021-present  navy1978
 #include "rumble.h"
 #include "platform.h"
 
+#include "video/vulkan-core.h"
+
 #include <dlfcn.h>
 #include <cstring>
 #include <cstdlib>
@@ -286,6 +288,7 @@ bool core_environment(unsigned cmd, void *data)
     }
 
     case RETRO_ENVIRONMENT_GET_VFS_INTERFACE:
+        if (vfsCoreLibraryName == "PPSSPP") return false;
         return rr::vfs::provideForCore(vfsCoreLibraryName.c_str(),
             static_cast<retro_vfs_interface_info*>(data));
 
@@ -342,16 +345,31 @@ bool core_environment(unsigned cmd, void *data)
         *(const char **)data = opt_savedir;
         return true;
 
+#ifdef RR_VULKAN
+    case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+    case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+    case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+        return rr::vulkan::environment(cmd, data);
+#endif
+
     case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
     {
+#ifdef RR_VULKAN
+        bool preferVulkan = rr::vulkan::requested();
+#ifdef RR_PLATFORM_SDL
+        preferVulkan = sdlVideoRenderer == SDLVideoRenderer::Vulkan ||
+            (sdlVideoRenderer == SDLVideoRenderer::Auto && preferVulkan);
+#endif
+        if (preferVulkan && rr::vulkan::available()) {
+            *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_VULKAN;
+            return true;
+        }
+#endif
 #ifdef RR_PLATFORM_SDL
         unsigned int *preferred = static_cast<unsigned int *>(data);
         if (sdlVideoRenderer == SDLVideoRenderer::Software) {
             *preferred = RETRO_HW_CONTEXT_NONE;
             logger.log(Logger::DEB, "SDL renderer preference: software");
-        } else if (sdlVideoRenderer == SDLVideoRenderer::Vulkan) {
-            *preferred = RETRO_HW_CONTEXT_VULKAN;
-            logger.log(Logger::WARN, "SDL renderer preference: Vulkan (not available in this build)");
         } else {
 #ifdef RR_SDL_GLES
             *preferred = RETRO_HW_CONTEXT_OPENGLES3;
@@ -372,15 +390,22 @@ bool core_environment(unsigned cmd, void *data)
 
     case RETRO_ENVIRONMENT_SET_HW_RENDER:
     {
+#ifdef RR_VULKAN
+        if (static_cast<retro_hw_render_callback*>(data)->context_type == RETRO_HW_CONTEXT_VULKAN) {
+#ifdef RR_PLATFORM_SDL
+            if (sdlVideoRenderer == SDLVideoRenderer::Software ||
+                sdlVideoRenderer == SDLVideoRenderer::OpenGL)
+                return false;
+#endif
+            const bool accepted = rr::vulkan::environment(cmd, data);
+            if (accepted) isOpenGL = false;
+            return accepted;
+        }
+#endif
 #ifdef RR_PLATFORM_SDL
         retro_hw_render_callback *hw = static_cast<retro_hw_render_callback *>(data);
         if (sdlVideoRenderer == SDLVideoRenderer::Software) {
             logger.log(Logger::WARN, "SDL software renderer selected; rejecting hardware context type %d", hw->context_type);
-            return false;
-        }
-        if (hw->context_type == RETRO_HW_CONTEXT_VULKAN ||
-            sdlVideoRenderer == SDLVideoRenderer::Vulkan) {
-            logger.log(Logger::ERR, "Vulkan requires a libretro Vulkan interface and MoltenVK; unavailable in this build");
             return false;
         }
 #ifdef RR_SDL_GLES
