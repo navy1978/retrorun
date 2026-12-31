@@ -36,7 +36,6 @@ enum class AudioEngineState { Stopped, Running, Paused, Stopping };
 struct AudioCommand {
     AudioCommandType type = AudioCommandType::Data;
     uint64_t id = 0;
-    std::vector<short> samples;
     size_t frames = 0;
 };
 
@@ -61,6 +60,9 @@ struct AudioEngine {
     AudioEngineState state = AudioEngineState::Stopped;
     size_t queued_frames = 0;
     size_t in_flight_frames = 0;
+    size_t read_frame = 0;
+    std::vector<short> pcm;
+    std::vector<short> wrapped_pcm;
     uint64_t next_command_id = 1;
     uint64_t acknowledged_id = 0;
 
@@ -217,6 +219,7 @@ void audio_worker_loop()
 {
     for (;;) {
         AudioCommand command;
+        const short* samples = nullptr;
         {
             std::unique_lock<std::mutex> lock(engine.mutex);
             engine.ready.wait(lock, [] { return !engine.commands.empty(); });
@@ -225,6 +228,17 @@ void audio_worker_loop()
             if (command.type == AudioCommandType::Data) {
                 engine.queued_frames -= command.frames;
                 engine.in_flight_frames = command.frames;
+                // Keep the worker's samples reserved until the backend returns.
+                const size_t contiguous = std::min(command.frames,
+                    engine.capacity_frames - engine.read_frame);
+                samples = engine.pcm.data() + engine.read_frame * CHANNELS;
+                if (contiguous < command.frames) {
+                    std::copy_n(samples, contiguous * CHANNELS, engine.wrapped_pcm.data());
+                    std::copy_n(engine.pcm.data(), (command.frames - contiguous) * CHANNELS,
+                        engine.wrapped_pcm.data() + contiguous * CHANNELS);
+                    samples = engine.wrapped_pcm.data();
+                }
+                engine.read_frame = (engine.read_frame + command.frames) % engine.capacity_frames;
             }
         }
         engine.space.notify_all();
@@ -233,7 +247,7 @@ void audio_worker_loop()
             const auto started = benchmark_collecting()
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
-            const bool accepted = rr_audio_submit(engine.backend, command.samples.data(),
+            const bool accepted = rr_audio_submit(engine.backend, samples,
                                                   static_cast<int>(command.frames));
             if (!accepted)
                 engine.frames_dropped.fetch_add(command.frames, std::memory_order_relaxed);
@@ -322,8 +336,6 @@ void submit_chunk(const short* samples, size_t frames)
         AudioCommand command;
         command.type = AudioCommandType::Data;
         command.frames = part;
-        command.samples.assign(samples + offset * CHANNELS,
-                               samples + (offset + part) * CHANNELS);
         std::unique_lock<std::mutex> lock(engine.mutex);
         if (engine.queued_frames + engine.in_flight_frames + part > engine.capacity_frames)
             engine.backpressure_events.fetch_add(1, std::memory_order_relaxed);
@@ -335,8 +347,14 @@ void submit_chunk(const short* samples, size_t frames)
             engine.frames_dropped.fetch_add(frames - offset, std::memory_order_relaxed);
             return;
         }
+        const size_t write_frame = (engine.read_frame + engine.queued_frames) % engine.capacity_frames;
+        const size_t contiguous = std::min(part, engine.capacity_frames - write_frame);
+        const short* input = samples + offset * CHANNELS;
+        std::copy_n(input, contiguous * CHANNELS, engine.pcm.data() + write_frame * CHANNELS);
+        if (contiguous < part)
+            std::copy_n(input + contiguous * CHANNELS, (part - contiguous) * CHANNELS, engine.pcm.data());
+        engine.commands.push_back(command);
         engine.queued_frames += part;
-        engine.commands.push_back(std::move(command));
         record_depth_locked();
         lock.unlock();
         engine.ready.notify_one();
@@ -423,6 +441,11 @@ void audio_init(int frequency, double fps)
     engine.commands.clear();
     engine.queued_frames = 0;
     engine.in_flight_frames = 0;
+    engine.read_frame = 0;
+    if (forceAudioMultithread) {
+        engine.pcm.resize(engine.capacity_frames * CHANNELS);
+        engine.wrapped_pcm.resize(engine.capacity_frames * CHANNELS);
+    }
     engine.state = AudioEngineState::Running;
     engine.acknowledged_id = 0;
     engine.next_command_id = 1;

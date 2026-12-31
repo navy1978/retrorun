@@ -38,6 +38,7 @@ std::condition_variable changed;
 bool block_submit = false;
 bool submit_entered = false;
 uint64_t submitted_frames = 0;
+std::vector<short> submitted_samples;
 uint64_t flushes = 0;
 uint64_t pauses = 0;
 uint64_t resumes = 0;
@@ -50,6 +51,7 @@ void reset()
     block_submit = false;
     submit_entered = false;
     submitted_frames = 0;
+    submitted_samples.clear();
     flushes = 0;
     pauses = 0;
     resumes = 0;
@@ -85,7 +87,7 @@ void rr_audio_destroy(rr_audio_t* audio) { delete audio; }
 bool rr_audio_valid(rr_audio_t* audio) { return audio != nullptr; }
 void rr_audio_release_thread(rr_audio_t*) {}
 
-bool rr_audio_submit(rr_audio_t* audio, const short*, int frames)
+bool rr_audio_submit(rr_audio_t* audio, const short* data, int frames)
 {
     std::unique_lock<std::mutex> lock(fake::mutex);
     fake::submit_entered = true;
@@ -96,6 +98,8 @@ bool rr_audio_submit(rr_audio_t* audio, const short*, int frames)
     if (audio->cancelled.load(std::memory_order_relaxed))
         return false;
     fake::submitted_frames += static_cast<uint64_t>(frames);
+    fake::submitted_samples.insert(fake::submitted_samples.end(), data, data + frames * 2);
+    fake::changed.notify_all();
     return true;
 }
 
@@ -167,6 +171,26 @@ static void test_backpressure_without_loss()
     audio_deinit();
 }
 
+static void test_wrapped_audio_keeps_sample_order()
+{
+    fake::reset();
+    forceAudioMultithread = true;
+    retrorun_audio_buffer = 192;
+    audio_init(30000, 60.0);
+    std::vector<int16_t> data(192 * 24 * 2);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<int16_t>(i);
+    assert(core_audio_sample_batch(data.data(), data.size() / 2) == data.size() / 2);
+    {
+        std::unique_lock<std::mutex> lock(fake::mutex);
+        assert(fake::changed.wait_for(lock, std::chrono::seconds(2), [&] {
+            return fake::submitted_samples.size() == data.size();
+        }));
+        assert(fake::submitted_samples == data);
+    }
+    audio_deinit();
+}
+
 static void test_flush_pause_resume()
 {
     fake::reset();
@@ -233,6 +257,7 @@ int main()
 {
     test_single_sample_core();
     test_backpressure_without_loss();
+    test_wrapped_audio_keeps_sample_order();
     test_flush_pause_resume();
     test_stop_while_backend_waits();
     test_runtime_reconfigure_and_repeated_shutdown();
